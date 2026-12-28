@@ -73,12 +73,7 @@ pub fn export_path(
     if in_fmt.is_mesh() {
         let mesh = read_mesh_as(input, in_fmt)?;
         if out_fmt.is_mesh() {
-            write_mesh_as(
-                output,
-                out_fmt,
-                &mesh,
-                &MeshWriteOptions { ascii },
-            )?;
+            write_mesh_as(output, out_fmt, &mesh, &MeshWriteOptions { ascii })?;
             out.triangles = Some(mesh.triangles.len());
             out.vertices = Some(mesh.vertices.len());
         } else {
@@ -97,12 +92,7 @@ pub fn export_path(
             );
         }
         let t = tessellate_decoded(&decoded, tess)?;
-        write_mesh_as(
-            output,
-            out_fmt,
-            &t.mesh,
-            &MeshWriteOptions { ascii },
-        )?;
+        write_mesh_as(output, out_fmt, &t.mesh, &MeshWriteOptions { ascii })?;
         out.triangles = Some(t.mesh.triangles.len());
         out.vertices = Some(t.mesh.vertices.len());
         out.faces_meshed = Some(t.faces_meshed);
@@ -131,7 +121,8 @@ pub fn export_path(
         if (out_fmt == FileFormat::Step && in_fmt == FileFormat::Step)
             || (out_fmt == FileFormat::Iges && in_fmt == FileFormat::Iges)
         {
-            out.note = Some("same-format re-encode: source dialect is preserved where possible".into());
+            out.note =
+                Some("same-format re-encode: source dialect is preserved where possible".into());
         }
         encode_brep(&decoded.ir, decoded.fidelity.as_ref(), target_name, output)
             .with_context(|| format!("writing {}", output.display()))?;

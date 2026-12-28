@@ -257,7 +257,10 @@ fn verdict(
             if d.abs() <= x.abs().max(1.0) * 1e-6 {
                 tags.push("volume: identical".into());
             } else {
-                tags.push(format!("volume: Δ {d:+.3} mm³ ({:+.3}%)", pct(x, y).unwrap_or(0.0)));
+                tags.push(format!(
+                    "volume: Δ {d:+.3} mm³ ({:+.3}%)",
+                    pct(x, y).unwrap_or(0.0)
+                ));
             }
         }
         _ => tags.push("volume: unavailable on at least one side".into()),

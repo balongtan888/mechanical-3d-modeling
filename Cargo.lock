@@ -405,46 +405,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mechanical3d-cad"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "cad-kernel",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-measure",
- "cadmpeg-registry",
- "cadmpeg-tessellate",
- "mechanical3d-core",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "mechanical3d-cli"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "clap",
- "mechanical3d-cad",
- "mechanical3d-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mechanical3d-core"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "roxmltree 0.20.0",
- "serde",
- "zip 2.6.1",
-]
-
-[[package]]
 name = "derive_arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -587,6 +547,46 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "mechanical3d-cad"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "cad-kernel",
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+ "cadmpeg-measure",
+ "cadmpeg-registry",
+ "cadmpeg-tessellate",
+ "mechanical3d-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mechanical3d-cli"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mechanical3d-cad",
+ "mechanical3d-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mechanical3d-core"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "roxmltree 0.20.0",
+ "serde",
+ "zip 2.6.1",
+]
 
 [[package]]
 name = "memchr"

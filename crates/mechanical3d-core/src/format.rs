@@ -229,7 +229,18 @@ pub fn detect_format(path: &Path) -> FileFormat {
     // triangle count.
     let ext_is_native = matches!(
         ext.as_str(),
-        "sldprt" | "sldasm" | "catpart" | "catproduct" | "prt" | "ipt" | "iam" | "fcstd" | "3dm" | "sat" | "sab" | "smt"
+        "sldprt"
+            | "sldasm"
+            | "catpart"
+            | "catproduct"
+            | "prt"
+            | "ipt"
+            | "iam"
+            | "fcstd"
+            | "3dm"
+            | "sat"
+            | "sab"
+            | "smt"
     );
     if !ext_is_native {
         if looks_like_ascii_stl(&head) {

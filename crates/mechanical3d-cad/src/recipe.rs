@@ -13,7 +13,7 @@ use cad_kernel::props;
 use cad_kernel::rounds::rounded;
 use cad_kernel::step::{self, Fit};
 use cad_kernel::topo::Brep;
-use mechanical3d_core::mesh_io::{write_stl, write_obj, write_3mf, write_ply, MeshWriteOptions};
+use mechanical3d_core::mesh_io::{write_3mf, write_obj, write_ply, write_stl, MeshWriteOptions};
 use mechanical3d_core::{FileFormat, Mesh};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -261,7 +261,12 @@ fn validate_node(n: &Node) -> Result<()> {
         } => {
             finite3(*base, "base")?;
             non_zero(*axis, "axis")?;
-            if !r0.is_finite() || *r0 < 0.0 || !r1.is_finite() || *r1 < 0.0 || (*r0 == 0.0 && *r1 == 0.0) {
+            if !r0.is_finite()
+                || *r0 < 0.0
+                || !r1.is_finite()
+                || *r1 < 0.0
+                || (*r0 == 0.0 && *r1 == 0.0)
+            {
                 bail!("cone radii must be non-negative and not both zero");
             }
             positive(*height, "height")?;
@@ -311,9 +316,7 @@ fn validate_node(n: &Node) -> Result<()> {
             if !(5..=400).contains(teeth) {
                 bail!("gear teeth must be between 5 and 400, got {teeth}");
             }
-            if !(pressure_angle_deg.is_finite()
-                && (14.0..=35.0).contains(pressure_angle_deg))
-            {
+            if !(pressure_angle_deg.is_finite() && (14.0..=35.0).contains(pressure_angle_deg)) {
                 bail!("gear pressure_angle_deg must be between 14 and 35 degrees, got {pressure_angle_deg}");
             }
             let root_radius = *module * f64::from(*teeth) / 2.0 - 1.25 * *module;
@@ -331,7 +334,11 @@ fn validate_node(n: &Node) -> Result<()> {
             validate_node(a)?;
             validate_node(b)?;
         }
-        Node::Round { solid, edges, radius } => {
+        Node::Round {
+            solid,
+            edges,
+            radius,
+        } => {
             validate_node(solid)?;
             positive(*radius, "radius")?;
             if let EdgeSelection::All(s) = edges {
@@ -381,7 +388,8 @@ fn validate_node(n: &Node) -> Result<()> {
             if !(2..=500).contains(count) {
                 bail!("pattern_polar count must be between 2 and 500, got {count}");
             }
-            if !(total_angle_deg.is_finite() && *total_angle_deg > 0.0 && *total_angle_deg <= 360.0) {
+            if !(total_angle_deg.is_finite() && *total_angle_deg > 0.0 && *total_angle_deg <= 360.0)
+            {
                 bail!("pattern_polar total_angle_deg must be in (0, 360], got {total_angle_deg}");
             }
         }
@@ -429,9 +437,7 @@ pub fn create_from_recipe(recipe: &Recipe, targets: &CreateTargets) -> Result<Cr
         triangles: 0,
         vertices: 0,
         density_g_cm3: recipe.density_g_cm3,
-        mass_kg: recipe
-            .density_g_cm3
-            .map(|d| volume / 1000.0 * d / 1000.0),
+        mass_kg: recipe.density_g_cm3.map(|d| volume / 1000.0 * d / 1000.0),
         round_edge_count: edge_count,
     };
 
@@ -907,7 +913,11 @@ mod tests {
               }
             }"#,
         );
-        assert!((out.volume_mm3 - 3000.0).abs() < 1e-3, "volume {}", out.volume_mm3);
+        assert!(
+            (out.volume_mm3 - 3000.0).abs() < 1e-3,
+            "volume {}",
+            out.volume_mm3
+        );
         let bbox = out.bbox_mm.expect("bbox");
         assert!((bbox[0][0] - 0.0).abs() < 1e-6);
         assert!((bbox[1][0] - 50.0).abs() < 1e-6, "xmax {}", bbox[1][0]);
@@ -951,7 +961,11 @@ mod tests {
             }"#,
         );
         // Copies at 0°, 45° and 90°: 3 disjoint 2×2×2 boxes.
-        assert!((out.volume_mm3 - 24.0).abs() < 1e-3, "volume {}", out.volume_mm3);
+        assert!(
+            (out.volume_mm3 - 24.0).abs() < 1e-3,
+            "volume {}",
+            out.volume_mm3
+        );
         let bbox = out.bbox_mm.expect("bbox");
         assert!((bbox[1][0] - 12.0).abs() < 1e-5);
         assert!((bbox[1][1] - 12.0).abs() < 1e-5);

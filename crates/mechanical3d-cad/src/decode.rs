@@ -10,9 +10,7 @@ use cadmpeg_core::decode::{
 };
 use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
 use cadmpeg_ir::{CadIr, DecodeOptions, SourceFidelity};
-use cadmpeg_registry::{
-    build_encoder, InputCatalog, ResolvedSource, DETECTION_PREFIX_LEN,
-};
+use cadmpeg_registry::{build_encoder, InputCatalog, ResolvedSource, DETECTION_PREFIX_LEN};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::Path;
@@ -128,7 +126,8 @@ pub fn decode_file(path: &Path) -> Result<DecodedModel> {
         }
     };
     let format_id = codec.id();
-    ctx.complete_input(&mut file, &mut prefix).map_err(|e| anyhow!(e))?;
+    ctx.complete_input(&mut file, &mut prefix)
+        .map_err(|e| anyhow!(e))?;
     let result = codec.decode_with_context(&ctx, View::over_retained(&prefix));
     ctx.finish_session().map_err(|e| anyhow!(e))?;
     let result = result.map_err(|e| anyhow!("decoding failed: {e:?}"))?;

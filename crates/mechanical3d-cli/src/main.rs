@@ -157,7 +157,11 @@ fn run(cmd: Cmd) -> Result<()> {
                 text::print_inspect(&r);
             }
         }
-        Cmd::Measure { file, density, json } => {
+        Cmd::Measure {
+            file,
+            density,
+            json,
+        } => {
             if !(density.is_finite() && density > 0.0) {
                 bail!("--density must be a positive number (g/cm³)");
             }

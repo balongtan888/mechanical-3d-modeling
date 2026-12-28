@@ -136,12 +136,7 @@ impl Mesh {
 
     #[inline]
     fn tri(&self, t: &[u32; 3]) -> [[f64; 3]; 3] {
-        let get = |i: u32| {
-            self.vertices
-                .get(i as usize)
-                .copied()
-                .unwrap_or([0.0; 3])
-        };
+        let get = |i: u32| self.vertices.get(i as usize).copied().unwrap_or([0.0; 3]);
         [get(t[0]), get(t[1]), get(t[2])]
     }
 
@@ -351,7 +346,12 @@ mod tests {
         assert!((mp.mass_kg - 0.00785).abs() < 1e-12);
         // Cube inertia about centroid: I = m s² / 6 = m*(0.01²)/6
         let expect = mp.mass_kg * 0.01 * 0.01 / 6.0;
-        assert!((mp.inertia_kg_m2[0][0] - expect).abs() < 1e-15, "{} vs {}", mp.inertia_kg_m2[0][0], expect);
+        assert!(
+            (mp.inertia_kg_m2[0][0] - expect).abs() < 1e-15,
+            "{} vs {}",
+            mp.inertia_kg_m2[0][0],
+            expect
+        );
         assert!(mp.inertia_kg_m2[0][1].abs() < 1e-18);
     }
 }

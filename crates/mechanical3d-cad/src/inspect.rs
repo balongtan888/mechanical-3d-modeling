@@ -138,7 +138,8 @@ pub fn digest_mesh(mesh: &Mesh) -> MeshDigest {
 
 /// Full inspect report for any supported file.
 pub fn inspect_path(path: &Path) -> Result<InspectReport> {
-    let meta = std::fs::metadata(path).with_context(|| format!("reading metadata of {}", path.display()))?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("reading metadata of {}", path.display()))?;
     let format = detect_format(path);
     if format == FileFormat::Unknown {
         anyhow::bail!(
@@ -166,14 +167,18 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport> {
     }
 
     if format == FileFormat::Cadir {
-        report.notes.push("CADIR JSON input: inspect is not implemented for this format yet".into());
+        report
+            .notes
+            .push("CADIR JSON input: inspect is not implemented for this format yet".into());
         return Ok(report);
     }
 
     // Container summary (best effort).
     match inspect_container(path) {
         Ok(info) => report.container = info,
-        Err(e) => report.notes.push(format!("container inspection skipped: {e}")),
+        Err(e) => report
+            .notes
+            .push(format!("container inspection skipped: {e}")),
     }
 
     // STEP text census (best effort, independent of the B-rep decode).

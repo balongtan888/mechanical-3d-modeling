@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Changed
+
+- `step_census`: count entities in-place before allocating a name key, so repeated entity occurrences no longer allocate a `String` per line; major reduction in allocations on large STEP files.
+
+### Fixed
+
+- `mesh_io`: STL ASCII/binary detection now checks the exact binary length (`84 + 50 * n`) first and decodes only a 512-byte header with lossy UTF-8, fixing misclassification of ASCII STL files whose Chinese `solid` name is cut mid-character.
+- Binary STL reader preallocates dedup/vertex buffers from the triangle count.
+
 ## [0.2.1] - 2026-12-28
 
 ### Changed

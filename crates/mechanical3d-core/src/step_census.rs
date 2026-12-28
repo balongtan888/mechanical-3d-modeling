@@ -60,8 +60,10 @@ pub struct RadiusCount {
 
 /// Runs the STEP census over the raw text of a Part 21 file.
 pub fn step_census(text: &str) -> StepCensus {
-    let mut out = StepCensus::default();
-    out.header = parse_header(text);
+    let mut out = StepCensus {
+        header: parse_header(text),
+        ..Default::default()
+    };
 
     let data_start = find_section(text, "DATA;").unwrap_or(0);
     let data_end = find_section_from(text, "ENDSEC;", data_start).unwrap_or(text.len());
@@ -103,7 +105,11 @@ pub fn step_census(text: &str) -> StepCensus {
             if j >= bytes.len() || bytes[j] != b'(' {
                 continue;
             }
-            *out.entity_counts.entry(name.to_string()).or_insert(0) += 1;
+            if let Some(count) = out.entity_counts.get_mut(name) {
+                *count += 1;
+            } else {
+                out.entity_counts.insert(name.to_string(), 1);
+            }
             match name {
                 "PRODUCT" => {
                     if let Some(args) = call_args(data, j) {
@@ -137,7 +143,10 @@ pub fn step_census(text: &str) -> StepCensus {
 
     out.entities_total = out.entity_counts.values().sum();
     out.products = products;
-    out.assembly_usages = *out.entity_counts.get("NEXT_ASSEMBLY_USAGE_OCCURRENCE").unwrap_or(&0);
+    out.assembly_usages = *out
+        .entity_counts
+        .get("NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+        .unwrap_or(&0);
     let c = &out.entity_counts;
     let get = |k: &str| *c.get(k).unwrap_or(&0);
     out.solids = get("MANIFOLD_SOLID_BREP") + get("BREP_WITH_VOIDS") + get("FACETED_BREP");
@@ -150,10 +159,12 @@ pub fn step_census(text: &str) -> StepCensus {
     out.cones = get("CONICAL_SURFACE");
     out.spheres = get("SPHERICAL_SURFACE");
     out.tori = get("TOROIDAL_SURFACE");
-    out.bspline_surfaces = get("B_SPLINE_SURFACE") + get("B_SPLINE_SURFACE_WITH_KNOTS") + get("RATIONAL_B_SPLINE_SURFACE");
-    out.other_surfaces = out
-        .faces
-        .saturating_sub(out.planes + out.cylinders + out.cones + out.spheres + out.tori + out.bspline_surfaces);
+    out.bspline_surfaces = get("B_SPLINE_SURFACE")
+        + get("B_SPLINE_SURFACE_WITH_KNOTS")
+        + get("RATIONAL_B_SPLINE_SURFACE");
+    out.other_surfaces = out.faces.saturating_sub(
+        out.planes + out.cylinders + out.cones + out.spheres + out.tori + out.bspline_surfaces,
+    );
 
     let mut list: Vec<RadiusCount> = radii
         .values()
@@ -167,7 +178,11 @@ pub fn step_census(text: &str) -> StepCensus {
     out.cylinder_radii = list;
 
     out.top_entities = {
-        let mut v: Vec<(String, usize)> = out.entity_counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut v: Vec<(String, usize)> = out
+            .entity_counts
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         v.truncate(20);
         v
@@ -205,7 +220,7 @@ fn skip_string(bytes: &[u8], start: usize) -> usize {
 
 /// Given the index of '(' in `text`, returns the top-level comma-separated
 /// argument slices (trimmed of surrounding whitespace).
-fn call_args<'a>(text: &'a str, open: usize) -> Option<Vec<&'a str>> {
+fn call_args(text: &str, open: usize) -> Option<Vec<&str>> {
     let bytes = text.as_bytes();
     if bytes.get(open) != Some(&b'(') {
         return None;
@@ -251,7 +266,8 @@ fn unquote_step_string(s: &str) -> Option<String> {
 fn parse_header(text: &str) -> StepHeader {
     let mut h = StepHeader::default();
     let header_start = find_section(text, "HEADER;").unwrap_or(0);
-    let header_end = find_section_from(text, "ENDSEC;", header_start).unwrap_or(text.len().min(header_start + 65536));
+    let header_end = find_section_from(text, "ENDSEC;", header_start)
+        .unwrap_or(text.len().min(header_start + 65536));
     let header = &text[header_start..header_end];
 
     if let Some(pos) = header.find("FILE_DESCRIPTION") {
@@ -276,8 +292,14 @@ fn parse_header(text: &str) -> StepHeader {
                 };
                 h.file_name = unq(0);
                 h.time_stamp = unq(1);
-                h.author = args.get(2).map(|a| parse_string_list(a)).unwrap_or_default();
-                h.organization = args.get(3).map(|a| parse_string_list(a)).unwrap_or_default();
+                h.author = args
+                    .get(2)
+                    .map(|a| parse_string_list(a))
+                    .unwrap_or_default();
+                h.organization = args
+                    .get(3)
+                    .map(|a| parse_string_list(a))
+                    .unwrap_or_default();
                 h.preprocessor_version = unq(4);
                 h.originating_system = unq(5);
             }

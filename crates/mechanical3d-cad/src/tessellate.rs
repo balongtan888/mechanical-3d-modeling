@@ -40,13 +40,7 @@ pub fn tessellate_decoded(
     decoded: &DecodedModel,
     opts: &TessellateOptions,
 ) -> Result<TessellateOut> {
-    let faces: Vec<&FaceId> = decoded
-        .ir
-        .model
-        .faces
-        .iter()
-        .map(|f| &f.id)
-        .collect();
+    let faces: Vec<&FaceId> = decoded.ir.model.faces.iter().map(|f| &f.id).collect();
     let faces_total = faces.len();
     let mut tess = Tessellator::new(
         &decoded.ir,

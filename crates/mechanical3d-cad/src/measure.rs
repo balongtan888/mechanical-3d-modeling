@@ -79,9 +79,9 @@ fn bbox_req(q: &Quantity<BoxValue>) -> Option<BBoxOut> {
 /// steel) enables mass and inertia rows.
 pub fn measure_decoded(decoded: &DecodedModel, density_g_cm3: Option<f64>) -> Result<MeasureOut> {
     let density = match density_g_cm3 {
-        Some(d) if d.is_finite() && d > 0.0 => Some(
-            Density::new(d * 1000.0).ok_or_else(|| anyhow!("invalid density {d}"))?,
-        ),
+        Some(d) if d.is_finite() && d > 0.0 => {
+            Some(Density::new(d * 1000.0).ok_or_else(|| anyhow!("invalid density {d}"))?)
+        }
         Some(d) => return Err(anyhow!("density must be a positive number, got {d}")),
         None => None,
     };
@@ -104,11 +104,7 @@ pub fn measure_decoded(decoded: &DecodedModel, density_g_cm3: Option<f64>) -> Re
         .map_err(|e| anyhow!("measurement failed: {e}"))?;
 
     let doc = report.document();
-    let bodies: Vec<BodyMeasureOut> = report
-        .bodies()
-        .iter()
-        .map(body_row)
-        .collect();
+    let bodies: Vec<BodyMeasureOut> = report.bodies().iter().map(body_row).collect();
     let total_volume = scalar(doc.closed_volume());
     let mass_kg = match (density_g_cm3, total_volume) {
         (Some(d), Some(v)) => Some(v / 1000.0 * d / 1000.0),
@@ -146,7 +142,10 @@ pub fn measure_decoded(decoded: &DecodedModel, density_g_cm3: Option<f64>) -> Re
 
 /// Measures any supported file: B-rep files use exact B-rep measurement,
 /// mesh files use triangle-mesh mass properties.
-pub fn measure_path(path: &std::path::Path, density_g_cm3: Option<f64>) -> Result<(String, MeasureOut)> {
+pub fn measure_path(
+    path: &std::path::Path,
+    density_g_cm3: Option<f64>,
+) -> Result<(String, MeasureOut)> {
     use mechanical3d_core::detect_format;
     let fmt = detect_format(path);
     if fmt == mechanical3d_core::FileFormat::Unknown {
@@ -165,7 +164,11 @@ pub fn measure_path(path: &std::path::Path, density_g_cm3: Option<f64>) -> Resul
         let watertight = mesh.watertight();
         let body = BodyMeasureOut {
             id: "mesh".into(),
-            name: if mesh.name.is_empty() { None } else { Some(mesh.name.clone()) },
+            name: if mesh.name.is_empty() {
+                None
+            } else {
+                Some(mesh.name.clone())
+            },
             kind: "mesh".into(),
             faces: mesh.triangles.len(),
             edges: watertight.edges,

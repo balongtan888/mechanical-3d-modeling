@@ -91,7 +91,11 @@ pub fn print_inspect(r: &InspectReport) {
         }
         if !s.products.is_empty() {
             let p: Vec<String> = s.products.iter().take(10).cloned().collect();
-            println!("  products  {}{}", p.join(", "), if s.products.len() > 10 { " …" } else { "" });
+            println!(
+                "  products  {}{}",
+                p.join(", "),
+                if s.products.len() > 10 { " …" } else { "" }
+            );
         }
         if s.assembly_usages > 0 {
             println!("  assembly  {} component links", s.assembly_usages);
@@ -109,8 +113,14 @@ pub fn print_inspect(r: &InspectReport) {
         if !sk.is_empty() {
             println!("  surfaces  {sk}");
         }
-        let vol = m.volume_mm3.map(|v| format!("{} mm³", f(v))).unwrap_or_else(|| "n/a".into());
-        let area = m.area_mm2.map(|v| format!("{} mm²", f(v))).unwrap_or_else(|| "n/a".into());
+        let vol = m
+            .volume_mm3
+            .map(|v| format!("{} mm³", f(v)))
+            .unwrap_or_else(|| "n/a".into());
+        let area = m
+            .area_mm2
+            .map(|v| format!("{} mm²", f(v)))
+            .unwrap_or_else(|| "n/a".into());
         println!("  measure   volume {vol} · area {area}");
         if let Some(b) = &m.bbox_mm {
             println!(
@@ -129,16 +139,25 @@ pub fn print_inspect(r: &InspectReport) {
                 break;
             }
             let name = b.name.clone().unwrap_or_else(|| b.id.clone());
-            let vol = b.volume_mm3.map(|v| format!("{} mm³", f(v))).unwrap_or_else(|| "volume n/a".into());
-            let area = b.area_mm2.map(|v| format!("{} mm²", f(v))).unwrap_or_default();
+            let vol = b
+                .volume_mm3
+                .map(|v| format!("{} mm³", f(v)))
+                .unwrap_or_else(|| "volume n/a".into());
+            let area = b
+                .area_mm2
+                .map(|v| format!("{} mm²", f(v)))
+                .unwrap_or_default();
             println!(
                 "    - {} [{}]  faces {} · {} · {}",
                 name, b.kind, b.faces, vol, area
             );
         }
         if m.losses_total > 0 {
-            println!("  losses    {} (first: {})", m.losses_total,
-                m.losses.first().map(|l| l.code.as_str()).unwrap_or("-"));
+            println!(
+                "  losses    {} (first: {})",
+                m.losses_total,
+                m.losses.first().map(|l| l.code.as_str()).unwrap_or("-")
+            );
         }
     }
     if let Some(m) = &r.mesh {
@@ -146,10 +165,19 @@ pub fn print_inspect(r: &InspectReport) {
             "  mesh      {} vertices · {} triangles · {}",
             m.vertices,
             m.triangles,
-            if m.watertight.closed { "watertight" } else { "open / non-manifold" }
+            if m.watertight.closed {
+                "watertight"
+            } else {
+                "open / non-manifold"
+            }
         );
         if let Some(size) = &m.size_mm {
-            println!("  bbox      {} × {} × {} mm", f(size[0]), f(size[1]), f(size[2]));
+            println!(
+                "  bbox      {} × {} × {} mm",
+                f(size[0]),
+                f(size[1]),
+                f(size[2])
+            );
         }
         println!(
             "  measure   volume {} mm³ · area {} mm²",
@@ -186,7 +214,9 @@ pub fn print_measure(path: &str, format: &str, m: &MeasureOut) {
     );
     println!(
         "  mass      {} kg",
-        m.mass_kg.map(|v| format!("{:.4}", v)).unwrap_or_else(|| "n/a".into())
+        m.mass_kg
+            .map(|v| format!("{:.4}", v))
+            .unwrap_or_else(|| "n/a".into())
     );
     if let Some(b) = &m.bbox_mm {
         println!(
@@ -315,7 +345,9 @@ pub fn print_create(c: &CreateOut) {
     if let Some(d) = c.density_g_cm3 {
         println!(
             "mass      {} kg (density {} g/cm³)",
-            c.mass_kg.map(|v| format!("{v:.4}")).unwrap_or_else(|| "n/a".into()),
+            c.mass_kg
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "n/a".into()),
             f(d)
         );
     }
@@ -330,7 +362,10 @@ pub fn print_create(c: &CreateOut) {
 }
 
 pub fn print_formats(list: &[FormatSupport]) {
-    println!("{:<12} {:<12} {:<8} {:<6} {:<6} {}", "FORMAT", "FAMILY", "READ", "WRITE", "TIER", "NOTE");
+    println!(
+        "{:<12} {:<12} {:<8} {:<6} {:<6} {}",
+        "FORMAT", "FAMILY", "READ", "WRITE", "TIER", "NOTE"
+    );
     for f in list {
         println!(
             "{:<12} {:<12} {:<8} {:<6} {:<6} {}",
