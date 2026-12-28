@@ -11,5 +11,5 @@ description = "Format detection, mesh I/O, STEP census and mass properties for M
 [dependencies]
 serde = { workspace = true }
 anyhow = { workspace = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
