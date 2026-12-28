@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mechanical3d-core",
+    "crates/mechanical3d-cad",
+    "crates/mechanical3d-cli",
+]
+
+[workspace.package]
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.89"
+license-file = "LICENSE"
+authors = ["JX MAKER"]
+repository = "https://github.com/balongtan888/mechanical-3d-modeling"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Native CAD codecs and geometry tooling (all pure Rust, Apache-2.0).
+cadmpeg-core = "=0.6.12"
+cadmpeg-container = "=0.6.12"
+cadmpeg-ir = "=0.6.12"
+cadmpeg-measure = "=0.6.12"
+cadmpeg-registry = { version = "=0.6.12", default-features = false }
+cadmpeg-tessellate = "=0.6.12"
+
+# B-rep modeling kernel used by the parametric `create` pipeline.
+cad-kernel = "=0.44.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Keep dev builds lean: the cadmpeg codec crates are very large and a 4 GB
+# machine cannot afford full debug info or parallel codegen units.
+# (Cargo ignores `panic = "abort"` for `cargo test`, so tests still unwind.)
+[profile.dev]
+opt-level = 0
+debug = 0
+debug-assertions = false
+overflow-checks = false
+codegen-units = 256
+panic = "abort"

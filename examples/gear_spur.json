@@ -1,0 +1,15 @@
+{
+  "name": "spur_gear_m2_z20",
+  "unit": "mm",
+  "density_g_cm3": 7.85,
+  "solid": {
+    "op": "gear",
+    "center": [0, 0, 0],
+    "axis": [0, 0, 1],
+    "module": 2.0,
+    "teeth": 20,
+    "thickness": 12.0,
+    "pressure_angle_deg": 20.0,
+    "bore_radius": 8.0
+  }
+}

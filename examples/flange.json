@@ -1,0 +1,46 @@
+{
+  "name": "flange_120",
+  "unit": "mm",
+  "density_g_cm3": 7.85,
+  "solid": {
+    "op": "cut",
+    "a": {
+      "op": "cylinder",
+      "base": [0, 0, 0],
+      "axis": [0, 0, 1],
+      "radius": 60,
+      "height": 15
+    },
+    "b": {
+      "op": "union",
+      "a": {
+        "op": "cylinder",
+        "base": [0, 0, -1],
+        "axis": [0, 0, 1],
+        "radius": 25,
+        "height": 40
+      },
+      "b": {
+        "op": "union",
+        "a": {
+          "op": "union",
+          "a": {
+            "op": "union",
+            "a": {
+              "op": "union",
+              "a": {
+                "op": "union",
+                "a": {"op": "cylinder", "base": [45.0, 0.0, -1], "axis": [0, 0, 1], "radius": 5, "height": 40},
+                "b": {"op": "cylinder", "base": [22.5, 38.9711, -1], "axis": [0, 0, 1], "radius": 5, "height": 40}
+              },
+              "b": {"op": "cylinder", "base": [-22.5, 38.9711, -1], "axis": [0, 0, 1], "radius": 5, "height": 40}
+            },
+            "b": {"op": "cylinder", "base": [-45.0, 0.0, -1], "axis": [0, 0, 1], "radius": 5, "height": 40}
+          },
+          "b": {"op": "cylinder", "base": [-22.5, -38.9711, -1], "axis": [0, 0, 1], "radius": 5, "height": 40}
+        },
+        "b": {"op": "cylinder", "base": [22.5, -38.9711, -1], "axis": [0, 0, 1], "radius": 5, "height": 40}
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+/target/
+**/*.rs.bk
+.DS_Store
+*.log
+.idea/
+.vscode/
+# local test outputs
+/out/
+/tmp/
+# binary fixture is fetched on demand by scripts/fetch_fixtures.sh
+tests/fixtures/*.SLDPRT

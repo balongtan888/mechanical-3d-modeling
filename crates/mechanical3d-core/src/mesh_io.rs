@@ -1,0 +1,717 @@
+//! Readers and writers for triangle mesh formats: STL, OBJ, PLY (ASCII) and 3MF.
+
+use crate::format::FileFormat;
+use crate::mesh::Mesh;
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
+
+/// Options for writing mesh files.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MeshWriteOptions {
+    /// ASCII STL (binary STL is the default); ignored by other formats.
+    pub ascii: bool,
+}
+
+/// Reads a triangle mesh, dispatching on `format`.
+pub fn read_mesh_as(path: &Path, format: FileFormat) -> Result<Mesh> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut mesh = match format {
+        FileFormat::Stl => read_stl(&bytes)?,
+        FileFormat::Obj => read_obj(&bytes)?,
+        FileFormat::Ply => read_ply(&bytes)?,
+        FileFormat::ThreeMf => read_3mf(&bytes)?,
+        other => bail!("{other} is not a mesh format"),
+    };
+    if mesh.name.is_empty() {
+        mesh.name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mesh")
+            .to_string();
+    }
+    Ok(mesh)
+}
+
+/// Writes a triangle mesh, dispatching on `format`.
+pub fn write_mesh_as(
+    path: &Path,
+    format: FileFormat,
+    mesh: &Mesh,
+    opts: &MeshWriteOptions,
+) -> Result<()> {
+    let bytes = match format {
+        FileFormat::Stl => write_stl(mesh, opts.ascii),
+        FileFormat::Obj => write_obj(mesh),
+        FileFormat::Ply => write_ply(mesh),
+        FileFormat::ThreeMf => write_3mf(mesh)?,
+        other => bail!("{other} is not a mesh format"),
+    };
+    std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// STL
+// ---------------------------------------------------------------------------
+
+/// Parses binary or ASCII STL.
+pub fn read_stl(bytes: &[u8]) -> Result<Mesh> {
+    if is_ascii_stl(bytes) {
+        read_stl_ascii(bytes)
+    } else {
+        read_stl_binary(bytes)
+    }
+}
+
+fn is_ascii_stl(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(512)];
+    if let Ok(text) = std::str::from_utf8(head) {
+        let t = text.trim_start();
+        if t.starts_with("solid") && text.contains("facet") {
+            return true;
+        }
+    }
+    // "solid" can also be a binary header; a binary STL's byte length is
+    // exactly 84 + 50 * count.
+    if bytes.len() >= 84 {
+        let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+        if 84usize.saturating_add(50usize.saturating_mul(n)) == bytes.len() {
+            return false;
+        }
+    }
+    std::str::from_utf8(head)
+        .map(|t| t.trim_start().starts_with("solid"))
+        .unwrap_or(false)
+}
+
+fn read_stl_binary(bytes: &[u8]) -> Result<Mesh> {
+    if bytes.len() < 84 {
+        bail!("STL: file too short for binary STL ({} bytes)", bytes.len());
+    }
+    let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+    let need = 84usize
+        .checked_add(50usize.checked_mul(count).ok_or_else(|| anyhow!("STL: triangle count overflow"))?)
+        .ok_or_else(|| anyhow!("STL: triangle count overflow"))?;
+    if bytes.len() < need {
+        bail!(
+            "STL: truncated binary STL (declared {count} triangles, need {need} bytes, got {})",
+            bytes.len()
+        );
+    }
+    let mut dedup: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(count);
+    let push = |p: [f32; 3], dedup: &mut HashMap<[u32; 3], u32>, vertices: &mut Vec<[f64; 3]>| {
+        let key = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+        *dedup.entry(key).or_insert_with(|| {
+            vertices.push([p[0] as f64, p[1] as f64, p[2] as f64]);
+            (vertices.len() - 1) as u32
+        })
+    };
+    for i in 0..count {
+        let off = 84 + i * 50;
+        // 12 bytes normal are skipped.
+        let f = |k: usize| -> f32 {
+            let o = off + 12 + k * 4;
+            f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
+        };
+        let a = push([f(0), f(1), f(2)], &mut dedup, &mut vertices);
+        let b = push([f(3), f(4), f(5)], &mut dedup, &mut vertices);
+        let c = push([f(6), f(7), f(8)], &mut dedup, &mut vertices);
+        triangles.push([a, b, c]);
+    }
+    Ok(Mesh {
+        name: String::new(),
+        vertices,
+        triangles,
+    })
+}
+
+fn read_stl_ascii(bytes: &[u8]) -> Result<Mesh> {
+    let text = std::str::from_utf8(bytes).context("STL: ASCII STL is not valid UTF-8")?;
+    let mut dedup: HashMap<[u64; 3], u32> = HashMap::new();
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut corner: Vec<u32> = Vec::with_capacity(3);
+    let mut name = String::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("solid") => {
+                if name.is_empty() {
+                    name = it.collect::<Vec<_>>().join(" ");
+                }
+            }
+            Some("vertex") => {
+                let mut c = [0.0_f64; 3];
+                for slot in c.iter_mut() {
+                    *slot = it
+                        .next()
+                        .ok_or_else(|| anyhow!("STL: vertex with fewer than 3 coordinates"))?
+                        .parse()
+                        .context("STL: invalid vertex coordinate")?;
+                }
+                let key = [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()];
+                let idx = *dedup.entry(key).or_insert_with(|| {
+                    vertices.push(c);
+                    (vertices.len() - 1) as u32
+                });
+                corner.push(idx);
+            }
+            Some("endfacet") | Some("endloop") => {
+                if corner.len() == 3 {
+                    triangles.push([corner[0], corner[1], corner[2]]);
+                }
+                corner.clear();
+            }
+            _ => {}
+        }
+    }
+    if triangles.is_empty() {
+        bail!("STL: no triangles found in ASCII STL");
+    }
+    Ok(Mesh {
+        name: name.trim().to_string(),
+        vertices,
+        triangles,
+    })
+}
+
+/// Writes an STL file (binary by default, ASCII when `ascii` is true).
+pub fn write_stl(mesh: &Mesh, ascii: bool) -> Vec<u8> {
+    if ascii {
+        let mut s = String::new();
+        let name = if mesh.name.is_empty() { "model" } else { &mesh.name };
+        s.push_str(&format!("solid {name}\n"));
+        for t in &mesh.triangles {
+            let [a, b, c] = pick(mesh, t);
+            let n = normal(a, b, c);
+            s.push_str(&format!("  facet normal {:.6e} {:.6e} {:.6e}\n", n[0], n[1], n[2]));
+            s.push_str("    outer loop\n");
+            for p in [a, b, c] {
+                s.push_str(&format!("      vertex {:.6} {:.6} {:.6}\n", p[0], p[1], p[2]));
+            }
+            s.push_str("    endloop\n  endfacet\n");
+        }
+        s.push_str(&format!("endsolid {name}\n"));
+        return s.into_bytes();
+    }
+    let mut out = Vec::with_capacity(84 + mesh.triangles.len() * 50);
+    let mut header = [0u8; 80];
+    let tag = b"Mechanical 3D Modeling binary STL";
+    header[..tag.len()].copy_from_slice(tag);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&(mesh.triangles.len() as u32).to_le_bytes());
+    for t in &mesh.triangles {
+        let [a, b, c] = pick(mesh, t);
+        let n = normal(a, b, c);
+        for v in [n, a, b, c] {
+            for x in v {
+                out.extend_from_slice(&(x as f32).to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    out
+}
+
+fn pick(mesh: &Mesh, t: &[u32; 3]) -> [[f64; 3]; 3] {
+    let g = |i: u32| mesh.vertices.get(i as usize).copied().unwrap_or([0.0; 3]);
+    [g(t[0]), g(t[1]), g(t[2])]
+}
+
+fn normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len > 0.0 {
+        [n[0] / len, n[1] / len, n[2] / len]
+    } else {
+        [0.0; 3]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OBJ
+// ---------------------------------------------------------------------------
+
+pub fn read_obj(bytes: &[u8]) -> Result<Mesh> {
+    let text = std::str::from_utf8(bytes).context("OBJ: file is not valid UTF-8")?;
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    let mut name = String::new();
+    for (ln, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let nums: Vec<f64> = it
+                    .take(3)
+                    .map(|x| x.parse().unwrap_or(0.0))
+                    .collect();
+                if nums.len() == 3 {
+                    vertices.push([nums[0], nums[1], nums[2]]);
+                } else {
+                    bail!("OBJ line {}: vertex needs 3 coordinates", ln + 1);
+                }
+            }
+            Some("f") => {
+                let mut face: Vec<u32> = Vec::new();
+                for tok in it {
+                    let idx_s = tok.split('/').next().unwrap_or("");
+                    let raw: i64 = idx_s
+                        .parse()
+                        .with_context(|| format!("OBJ line {}: bad face index {tok}", ln + 1))?;
+                    let idx = if raw > 0 {
+                        raw - 1
+                    } else if raw < 0 {
+                        vertices.len() as i64 + raw
+                    } else {
+                        bail!("OBJ line {}: face index 0 is invalid", ln + 1);
+                    };
+                    if idx < 0 || idx >= vertices.len() as i64 {
+                        bail!("OBJ line {}: face index out of range", ln + 1);
+                    }
+                    face.push(idx as u32);
+                }
+                if face.len() >= 3 {
+                    // fan triangulation of convex polygons
+                    for k in 1..face.len() - 1 {
+                        triangles.push([face[0], face[k], face[k + 1]]);
+                    }
+                }
+            }
+            Some("o") | Some("g") => {
+                if name.is_empty() {
+                    name = it.collect::<Vec<_>>().join(" ");
+                }
+            }
+            _ => {}
+        }
+    }
+    if triangles.is_empty() {
+        bail!("OBJ: no faces found");
+    }
+    Ok(Mesh {
+        name,
+        vertices,
+        triangles,
+    })
+}
+
+pub fn write_obj(mesh: &Mesh) -> Vec<u8> {
+    let mut s = String::new();
+    s.push_str("# generated by Mechanical 3D Modeling (mechanical3d-cad)\n");
+    s.push_str(&format!("o {}\n", if mesh.name.is_empty() { "model" } else { &mesh.name }));
+    for v in &mesh.vertices {
+        s.push_str(&format!("v {:.6} {:.6} {:.6}\n", v[0], v[1], v[2]));
+    }
+    for t in &mesh.triangles {
+        s.push_str(&format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1));
+    }
+    s.into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// PLY (ASCII subset)
+// ---------------------------------------------------------------------------
+
+pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
+    let text = std::str::from_utf8(bytes).context("PLY: file is not valid UTF-8")?;
+    let mut lines = text.lines();
+    let mut vertex_count = 0usize;
+    let mut face_count = 0usize;
+    let mut saw_end = false;
+    for line in &mut lines {
+        let t = line.trim();
+        if t == "end_header" {
+            saw_end = true;
+            break;
+        }
+        let mut it = t.split_whitespace();
+        match it.next() {
+            Some("format") => {
+                if it.next() != Some("ascii") {
+                    bail!("PLY: only ASCII PLY is supported by mechanical3d-core (use `convert` for binary PLY)");
+                }
+            }
+            Some("element") => {
+                let kind = it.next().unwrap_or("");
+                let n: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                if kind == "vertex" {
+                    vertex_count = n;
+                } else if kind == "face" {
+                    face_count = n;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_end {
+        bail!("PLY: missing end_header");
+    }
+    let mut vertices = Vec::with_capacity(vertex_count);
+    for _ in 0..vertex_count {
+        let Some(line) = lines.next() else { break };
+        let nums: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if nums.len() < 3 {
+            bail!("PLY: vertex line with fewer than 3 coordinates");
+        }
+        vertices.push([nums[0], nums[1], nums[2]]);
+    }
+    let mut triangles = Vec::with_capacity(face_count);
+    for _ in 0..face_count {
+        let Some(line) = lines.next() else { break };
+        let nums: Vec<i64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if nums.is_empty() {
+            continue;
+        }
+        let n = nums[0] as usize;
+        let idx: Vec<u32> = nums.iter().skip(1).take(n).map(|v| *v as u32).collect();
+        if idx.len() >= 3 {
+            for k in 1..idx.len() - 1 {
+                triangles.push([idx[0], idx[k], idx[k + 1]]);
+            }
+        }
+    }
+    Ok(Mesh {
+        name: String::new(),
+        vertices,
+        triangles,
+    })
+}
+
+pub fn write_ply(mesh: &Mesh) -> Vec<u8> {
+    let mut s = String::new();
+    s.push_str("ply\nformat ascii 1.0\n");
+    s.push_str(&format!("comment generated by Mechanical 3D Modeling {}\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!("element vertex {}\n", mesh.vertices.len()));
+    s.push_str("property float x\nproperty float y\nproperty float z\n");
+    s.push_str(&format!("element face {}\n", mesh.triangles.len()));
+    s.push_str("property list uchar int vertex_indices\nend_header\n");
+    for v in &mesh.vertices {
+        s.push_str(&format!("{:.6} {:.6} {:.6}\n", v[0], v[1], v[2]));
+    }
+    for t in &mesh.triangles {
+        s.push_str(&format!("3 {} {} {}\n", t[0], t[1], t[2]));
+    }
+    s.into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// 3MF
+// ---------------------------------------------------------------------------
+
+const MODEL_PATH: &str = "3D/3dmodel.model";
+
+pub fn read_3mf(bytes: &[u8]) -> Result<Mesh> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut zip = zip::ZipArchive::new(cursor).context("3MF: not a valid ZIP archive")?;
+    // Prefer the canonical model part; fall back to any *.model entry.
+    let mut model_name = None;
+    for i in 0..zip.len() {
+        let name = zip.by_index(i)?.name().to_string();
+        if name == MODEL_PATH {
+            model_name = Some(name);
+            break;
+        }
+        if model_name.is_none() && name.to_ascii_lowercase().ends_with(".model") {
+            model_name = Some(name);
+        }
+    }
+    let model_name = model_name.ok_or_else(|| anyhow!("3MF: no 3D model part found in archive"))?;
+    let mut xml = String::new();
+    zip.by_name(&model_name)?
+        .read_to_string(&mut xml)
+        .context("3MF: model part is not UTF-8")?;
+    parse_3mf_xml(&xml)
+}
+
+fn parse_3mf_xml(xml: &str) -> Result<Mesh> {
+    let doc = roxmltree::Document::parse(xml).context("3MF: invalid XML")?;
+    let root = doc.root_element();
+    let unit = root.attribute("unit").unwrap_or("millimeter");
+    let scale: f64 = match unit {
+        "micron" => 0.001,
+        "millimeter" => 1.0,
+        "centimeter" => 10.0,
+        "inch" => 25.4,
+        "foot" => 304.8,
+        "meter" => 1000.0,
+        _ => 1.0,
+    };
+    let mut objects: HashMap<String, roxmltree::Node<'_, '_>> = HashMap::new();
+    if let Some(resources) = root.children().find(|n| n.has_tag_name("resources")) {
+        for obj in resources.children().filter(|n| n.has_tag_name("object")) {
+            if let Some(id) = obj.attribute("id") {
+                objects.insert(id.to_string(), obj);
+            }
+        }
+    }
+    let mut out = Mesh::default();
+    if let Some(build) = root.children().find(|n| n.has_tag_name("build")) {
+        for item in build.children().filter(|n| n.has_tag_name("item")) {
+            let Some(id) = item.attribute("objectid") else { continue };
+            let transform = item.attribute("transform").map(parse_transform).transpose()?;
+            collect_object(id, transform, &objects, scale, &mut out, 0)?;
+        }
+    }
+    if out.triangles.is_empty() {
+        // No build items: fall back to the first mesh object.
+        if let Some((id, _)) = objects.iter().find(|(_, n)| n.attribute("type") != Some("other")) {
+            let id = id.clone();
+            collect_object(&id, None, &objects, scale, &mut out, 0)?;
+        }
+    }
+    if out.triangles.is_empty() {
+        bail!("3MF: no triangles found");
+    }
+    Ok(out)
+}
+
+fn collect_object(
+    id: &str,
+    transform: Option<[[f64; 3]; 4]>,
+    objects: &HashMap<String, roxmltree::Node<'_, '_>>,
+    scale: f64,
+    out: &mut Mesh,
+    depth: usize,
+) -> Result<()> {
+    if depth > 32 {
+        bail!("3MF: component nesting too deep");
+    }
+    let obj = objects
+        .get(id)
+        .ok_or_else(|| anyhow!("3MF: object id {id} not found"))?;
+    let local = obj.attribute("transform").map(parse_transform).transpose()?;
+    let combined = compose(transform, local);
+
+    if let Some(mesh) = obj.children().find(|n| n.has_tag_name("mesh")) {
+        let mut local_v: Vec<[f64; 3]> = Vec::new();
+        if let Some(verts) = mesh.children().find(|n| n.has_tag_name("vertices")) {
+            for v in verts.children().filter(|n| n.has_tag_name("vertex")) {
+                let x = attr_f64(v, "x")?;
+                let y = attr_f64(v, "y")?;
+                let z = attr_f64(v, "z")?;
+                local_v.push([x, y, z]);
+            }
+        }
+        let base = out.vertices.len() as u32;
+        for p in &local_v {
+            let scaled = [p[0] * scale, p[1] * scale, p[2] * scale];
+            let q = match combined {
+                Some(m) => apply(m, scaled),
+                None => scaled,
+            };
+            out.vertices.push(q);
+        }
+        if let Some(tris) = mesh.children().find(|n| n.has_tag_name("triangles")) {
+            for t in tris.children().filter(|n| n.has_tag_name("triangle")) {
+                let a: u32 = t.attribute("v1").ok_or_else(|| anyhow!("3MF: triangle missing v1"))?.parse()?;
+                let b: u32 = t.attribute("v2").ok_or_else(|| anyhow!("3MF: triangle missing v2"))?.parse()?;
+                let c: u32 = t.attribute("v3").ok_or_else(|| anyhow!("3MF: triangle missing v3"))?.parse()?;
+                out.triangles.push([base + a, base + b, base + c]);
+            }
+        }
+    }
+    if let Some(comps) = obj.children().find(|n| n.has_tag_name("components")) {
+        for comp in comps.children().filter(|n| n.has_tag_name("component")) {
+            let cid = comp
+                .attribute("objectid")
+                .ok_or_else(|| anyhow!("3MF: component missing objectid"))?;
+            let ct = comp.attribute("transform").map(parse_transform).transpose()?;
+            collect_object(cid, compose(combined, ct), objects, scale, out, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+fn attr_f64(node: roxmltree::Node<'_, '_>, name: &str) -> Result<f64> {
+    node.attribute(name)
+        .ok_or_else(|| anyhow!("3MF: vertex missing {name}"))?
+        .parse()
+        .with_context(|| format!("3MF: invalid {name}"))
+}
+
+/// 3MF transform: 12 numbers `m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32`,
+/// stored as a 4x3 row-major matrix where the last row is the translation.
+fn parse_transform(s: &str) -> Result<[[f64; 3]; 4]> {
+    let nums: Vec<f64> = s
+        .split_whitespace()
+        .map(|x| x.parse::<f64>())
+        .collect::<std::result::Result<_, _>>()
+        .context("3MF: invalid transform")?;
+    if nums.len() != 12 {
+        bail!("3MF: transform needs 12 numbers, got {}", nums.len());
+    }
+    Ok([
+        [nums[0], nums[1], nums[2]],
+        [nums[3], nums[4], nums[5]],
+        [nums[6], nums[7], nums[8]],
+        [nums[9], nums[10], nums[11]],
+    ])
+}
+
+fn compose(parent: Option<[[f64; 3]; 4]>, local: Option<[[f64; 3]; 4]>) -> Option<[[f64; 3]; 4]> {
+    match (parent, local) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(l)) => Some(l),
+        (Some(p), Some(l)) => Some(mul(l, p)),
+    }
+}
+
+/// Matrix product `first · second`: apply `first`, then `second`
+/// (row-vector convention, translation in the last row).
+fn mul(first: [[f64; 3]; 4], second: [[f64; 3]; 4]) -> [[f64; 3]; 4] {
+    let mut r = [[0.0_f64; 3]; 4];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| first[i][k] * second[k][j]).sum();
+        }
+    }
+    for j in 0..3 {
+        r[3][j] = (0..3).map(|k| first[3][k] * second[k][j]).sum::<f64>() + second[3][j];
+    }
+    r
+}
+
+fn apply(m: [[f64; 3]; 4], p: [f64; 3]) -> [f64; 3] {
+    [
+        p[0] * m[0][0] + p[1] * m[1][0] + p[2] * m[2][0] + m[3][0],
+        p[0] * m[0][1] + p[1] * m[1][1] + p[2] * m[2][1] + m[3][1],
+        p[0] * m[0][2] + p[1] * m[1][2] + p[2] * m[2][2] + m[3][2],
+    ]
+}
+
+pub fn write_3mf(mesh: &Mesh) -> Result<Vec<u8>> {
+    let name = xml_escape(if mesh.name.is_empty() { "model" } else { &mesh.name });
+    let mut model = String::new();
+    model.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    model.push_str("<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n");
+    model.push_str(&format!(" <metadata name=\"Title\">{name}</metadata>\n"));
+    model.push_str(" <resources>\n  <object id=\"1\" type=\"model\" name=\"");
+    model.push_str(&name);
+    model.push_str("\">\n   <mesh>\n    <vertices>\n");
+    for v in &mesh.vertices {
+        model.push_str(&format!(
+            "     <vertex x=\"{:.6}\" y=\"{:.6}\" z=\"{:.6}\" />\n",
+            v[0], v[1], v[2]
+        ));
+    }
+    model.push_str("    </vertices>\n    <triangles>\n");
+    for t in &mesh.triangles {
+        model.push_str(&format!(
+            "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" />\n",
+            t[0], t[1], t[2]
+        ));
+    }
+    model.push_str("    </triangles>\n   </mesh>\n  </object>\n </resources>\n <build>\n  <item objectid=\"1\" />\n </build>\n</model>\n");
+
+    let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\" />\n <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\" />\n</Types>\n";
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\" />\n</Relationships>\n";
+
+    let cursor = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(cursor);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("[Content_Types].xml", opts)?;
+    zip.write_all(content_types.as_bytes())?;
+    zip.start_file("_rels/.rels", opts)?;
+    zip.write_all(rels.as_bytes())?;
+    zip.start_file(MODEL_PATH, opts)?;
+    zip.write_all(model.as_bytes())?;
+    let cursor = zip.finish()?;
+    Ok(cursor.into_inner())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::Mesh;
+
+    fn cube() -> Mesh {
+        let mut m = Mesh::new();
+        m.name = "cube".into();
+        m.vertices = vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0],
+            [10.0, 10.0, 10.0],
+            [0.0, 10.0, 10.0],
+        ];
+        m.triangles = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        m
+    }
+
+    #[test]
+    fn stl_roundtrip_binary_and_ascii() {
+        let m = cube();
+        for ascii in [false, true] {
+            let bytes = write_stl(&m, ascii);
+            let r = read_stl(&bytes).unwrap();
+            assert_eq!(r.triangles.len(), 12);
+            assert!((r.volume() - 1000.0).abs() < 1e-3);
+            assert!(r.watertight().closed);
+        }
+    }
+
+    #[test]
+    fn obj_roundtrip() {
+        let m = cube();
+        let r = read_obj(&write_obj(&m)).unwrap();
+        assert_eq!(r.triangles.len(), 12);
+        assert!((r.volume() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ply_roundtrip() {
+        let m = cube();
+        let r = read_ply(&write_ply(&m)).unwrap();
+        assert_eq!(r.triangles.len(), 12);
+        assert!((r.volume() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn three_mf_roundtrip() {
+        let m = cube();
+        let bytes = write_3mf(&m).unwrap();
+        let r = read_3mf(&bytes).unwrap();
+        assert_eq!(r.triangles.len(), 12);
+        assert!((r.volume() - 1000.0).abs() < 1e-6);
+    }
+}

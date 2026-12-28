@@ -1,0 +1,5 @@
+# Binary fixtures are fetched by scripts/fetch_fixtures.sh
+tests/fixtures/*.SLDPRT binary
+tests/fixtures/*.sldprt binary
+*.step text eol=lf
+*.stp text eol=lf
