@@ -26,7 +26,7 @@ cadmpeg-core = "=0.6.12"
 cadmpeg-container = "=0.6.12"
 cadmpeg-ir = "=0.6.12"
 cadmpeg-measure = "=0.6.12"
-cadmpeg-registry = { version = "=0.6.12", default-features = false }
+cadmpeg-registry = { version = "=0.7.16", default-features = false }
 cadmpeg-tessellate = "=0.6.12"
 
 # B-rep modeling kernel used by the parametric `create` pipeline.
