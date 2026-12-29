@@ -351,10 +351,8 @@ mod tests {
 
     #[test]
     fn detects_binary_stl_even_when_header_starts_with_solid() {
-        let dir = std::env::temp_dir().join(format!(
-            "mechanical3d-format-solid-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mechanical3d-format-solid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("part.bin");
@@ -369,10 +367,8 @@ mod tests {
 
     #[test]
     fn ascii_stl_detection_tolerates_utf8_split_at_probe_boundary() {
-        let dir = std::env::temp_dir().join(format!(
-            "mechanical3d-format-utf8-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mechanical3d-format-utf8-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("part.dat");

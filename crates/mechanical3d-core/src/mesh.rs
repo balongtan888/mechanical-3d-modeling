@@ -68,9 +68,9 @@ impl BBox {
             [0.0; 3]
         } else {
             [
-                (self.min[0] + self.max[0]) / 2.0,
-                (self.min[1] + self.max[1]) / 2.0,
-                (self.min[2] + self.max[2]) / 2.0,
+                midpoint(self.min[0], self.max[0]),
+                midpoint(self.min[1], self.max[1]),
+                midpoint(self.min[2], self.max[2]),
             ]
         }
     }
@@ -78,6 +78,16 @@ impl BBox {
     pub fn diagonal(&self) -> f64 {
         let s = self.size();
         (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt()
+    }
+}
+
+/// Midpoint that avoids `lo + hi` overflowing for large same-sign bounds.
+fn midpoint(lo: f64, hi: f64) -> f64 {
+    let diff = hi - lo;
+    if diff.is_finite() {
+        lo + diff / 2.0
+    } else {
+        lo / 2.0 + hi / 2.0
     }
 }
 
@@ -378,18 +388,33 @@ mod tests {
     #[test]
     fn bbox_rejects_non_finite_points_on_any_axis() {
         assert!(BBox::from_points(std::iter::empty()).is_none());
-        assert!(BBox::from_points(
-            [[0.0, 0.0, 0.0], [1.0, f64::NAN, 2.0]].into_iter()
-        )
-        .is_none());
-        assert!(BBox::from_points(
-            [[0.0, 0.0, 0.0], [1.0, 2.0, f64::INFINITY]].into_iter()
-        )
-        .is_none());
+        assert!(BBox::from_points([[0.0, 0.0, 0.0], [1.0, f64::NAN, 2.0]].into_iter()).is_none());
+        assert!(
+            BBox::from_points([[0.0, 0.0, 0.0], [1.0, 2.0, f64::INFINITY]].into_iter()).is_none()
+        );
         assert!(BBox::from_points([[f64::NEG_INFINITY, 0.0, 0.0]].into_iter()).is_none());
         let b = BBox::from_points([[0.0, 1.0, 2.0], [2.0, 4.0, 8.0]].into_iter()).unwrap();
         assert_eq!(b.min, [0.0, 1.0, 2.0]);
         assert_eq!(b.max, [2.0, 4.0, 8.0]);
+    }
+
+    #[test]
+    fn bbox_center_avoids_overflow_for_extreme_finite_bounds() {
+        let b = BBox {
+            min: [1.0e308, -1.0e308, 1.0e308],
+            max: [1.7e308, 1.0e308, 1.0e308],
+        };
+        let c = b.center();
+        assert!(c.iter().all(|v| v.is_finite()), "{c:?}");
+        assert!((c[0] - 1.35e308).abs() < 1e292, "{}", c[0]);
+        assert_eq!(c[1], 0.0);
+        assert_eq!(c[2], 1.0e308);
+
+        let small = BBox {
+            min: [1.0, 2.0, 3.0],
+            max: [3.0, 4.0, 5.0],
+        };
+        assert_eq!(small.center(), [2.0, 3.0, 4.0]);
     }
 
     #[test]
@@ -426,5 +451,4 @@ mod tests {
         assert!(b.inertia_kg_m2[1][1] > 0.0);
         assert!(b.inertia_kg_m2[2][2] > 0.0);
     }
-
 }

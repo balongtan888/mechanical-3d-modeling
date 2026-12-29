@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-29
+
+### Fixed
+- 包围盒中心点计算改用防溢出的中点公式，修复同号超大有限坐标相加溢出导致中心为无穷大的问题；新增边界回归测试。
+- STL 写出法线先按边向量最大绝对值缩放再叉积归一化，修复极大或极小有限坐标下法线溢出为 NaN 或下溢为零向量；二进制 STL 写出前校验坐标可有限表示为 f32，拒绝写出无穷大坐标；新增回归测试。
+
 ## [0.11.0] - 2026-12-29
 
 ### Fixed

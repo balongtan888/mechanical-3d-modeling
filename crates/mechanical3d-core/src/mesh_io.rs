@@ -47,9 +47,7 @@ fn validate_mesh_for_write(mesh: &Mesh) -> Result<()> {
     for (i, t) in mesh.triangles.iter().enumerate() {
         for &ix in t {
             if ix as usize >= vertex_count {
-                bail!(
-                    "mesh triangle {i} index {ix} out of range ({vertex_count} vertices)"
-                );
+                bail!("mesh triangle {i} index {ix} out of range ({vertex_count} vertices)");
             }
         }
     }
@@ -64,6 +62,13 @@ pub fn write_mesh_as(
     opts: &MeshWriteOptions,
 ) -> Result<()> {
     validate_mesh_for_write(mesh)?;
+    if format == FileFormat::Stl && !opts.ascii {
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            if v.iter().any(|x| !(*x as f32).is_finite()) {
+                bail!("mesh vertex {i} exceeds the finite f32 range required by binary STL");
+            }
+        }
+    }
     let bytes = match format {
         FileFormat::Stl => write_stl(mesh, opts.ascii),
         FileFormat::Obj => write_obj(mesh),
@@ -148,11 +153,7 @@ fn read_stl_binary(bytes: &[u8]) -> Result<Mesh> {
         let a_pt = [f(0), f(1), f(2)];
         let b_pt = [f(3), f(4), f(5)];
         let c_pt = [f(6), f(7), f(8)];
-        if [a_pt, b_pt, c_pt]
-            .iter()
-            .flatten()
-            .any(|x| !x.is_finite())
-        {
+        if [a_pt, b_pt, c_pt].iter().flatten().any(|x| !x.is_finite()) {
             bail!("STL: non-finite vertex coordinate in binary STL");
         }
         let a = push(a_pt, &mut dedup, &mut vertices);
@@ -271,13 +272,24 @@ fn pick(mesh: &Mesh, t: &[u32; 3]) -> [[f64; 3]; 3] {
 fn normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    // Scale both edge vectors before the cross product so huge or tiny
+    // finite coordinates neither overflow nor underflow the normal to NaN/0.
+    let scale = u
+        .iter()
+        .chain(v.iter())
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    if !scale.is_finite() || scale == 0.0 {
+        return [0.0; 3];
+    }
+    let u = [u[0] / scale, u[1] / scale, u[2] / scale];
+    let v = [v[0] / scale, v[1] / scale, v[2] / scale];
     let n = [
         u[1] * v[2] - u[2] * v[1],
         u[2] * v[0] - u[0] * v[2],
         u[0] * v[1] - u[1] * v[0],
     ];
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if len > 0.0 {
+    if len.is_finite() && len > 0.0 {
         [n[0] / len, n[1] / len, n[2] / len]
     } else {
         [0.0; 3]
@@ -310,10 +322,7 @@ pub fn read_obj(bytes: &[u8]) -> Result<Mesh> {
                         format!("OBJ line {}: invalid vertex coordinate {tok}", ln + 1)
                     })?;
                     if !value.is_finite() {
-                        bail!(
-                            "OBJ line {}: non-finite vertex coordinate {tok}",
-                            ln + 1
-                        );
+                        bail!("OBJ line {}: non-finite vertex coordinate {tok}", ln + 1);
                     }
                     *slot = value;
                 }
@@ -411,9 +420,9 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
                 let Some(count_tok) = it.next() else {
                     bail!("PLY: element {kind} is missing a count");
                 };
-                let n: usize = count_tok
-                    .parse()
-                    .with_context(|| format!("PLY: element {kind} has invalid count {count_tok}"))?;
+                let n: usize = count_tok.parse().with_context(|| {
+                    format!("PLY: element {kind} has invalid count {count_tok}")
+                })?;
                 if kind == "vertex" {
                     vertex_count = n;
                 } else if kind == "face" {
@@ -431,24 +440,19 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
     let mut vertices = Vec::with_capacity(vertex_count.min(4096));
     for vi in 0..vertex_count {
         let Some(line) = lines.next() else {
-            bail!(
-                "PLY: truncated vertex data: expected {vertex_count} vertices, got {vi}"
-            );
+            bail!("PLY: truncated vertex data: expected {vertex_count} vertices, got {vi}");
         };
         let mut it = line.split_whitespace();
         let mut c = [0.0_f64; 3];
         for slot in c.iter_mut() {
-            let tok = it.next().ok_or_else(|| {
-                anyhow!("PLY: vertex {} has fewer than 3 coordinates", vi + 1)
-            })?;
+            let tok = it
+                .next()
+                .ok_or_else(|| anyhow!("PLY: vertex {} has fewer than 3 coordinates", vi + 1))?;
             let value: f64 = tok
                 .parse()
                 .with_context(|| format!("PLY: invalid vertex {} coordinate {tok}", vi + 1))?;
             if !value.is_finite() {
-                bail!(
-                    "PLY: non-finite vertex {} coordinate {tok}",
-                    vi + 1
-                );
+                bail!("PLY: non-finite vertex {} coordinate {tok}", vi + 1);
             }
             *slot = value;
         }
@@ -463,13 +467,17 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
         let Some(count_tok) = it.next() else {
             bail!("PLY: face {} is empty", fi + 1);
         };
-        let n: usize = count_tok
-            .parse()
-            .with_context(|| format!("PLY: face {} has invalid vertex count {count_tok}", fi + 1))?;
+        let n: usize = count_tok.parse().with_context(|| {
+            format!("PLY: face {} has invalid vertex count {count_tok}", fi + 1)
+        })?;
         let mut idx: Vec<u32> = Vec::with_capacity(n.min(16));
         for _ in 0..n {
             let tok = it.next().ok_or_else(|| {
-                anyhow!("PLY: face {} lists fewer indices than its count {}", fi + 1, n)
+                anyhow!(
+                    "PLY: face {} lists fewer indices than its count {}",
+                    fi + 1,
+                    n
+                )
             })?;
             let raw: i64 = tok
                 .parse()
@@ -674,7 +682,9 @@ fn attr_f64(node: roxmltree::Node<'_, '_>, name: &str) -> Result<f64> {
     let raw = node
         .attribute(name)
         .ok_or_else(|| anyhow!("3MF: vertex missing {name}"))?;
-    let value: f64 = raw.parse().with_context(|| format!("3MF: invalid {name}"))?;
+    let value: f64 = raw
+        .parse()
+        .with_context(|| format!("3MF: invalid {name}"))?;
     if !value.is_finite() {
         bail!("3MF: non-finite vertex {name}");
     }
@@ -934,23 +944,75 @@ mod tests {
 
         let mut bad_index = cube();
         bad_index.triangles[0] = [0, 1, 99];
-        let err = write_mesh_as(&path, FileFormat::Stl, &bad_index, &MeshWriteOptions::default())
-            .unwrap_err()
-            .to_string();
+        let err = write_mesh_as(
+            &path,
+            FileFormat::Stl,
+            &bad_index,
+            &MeshWriteOptions::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("out of range"), "{err}");
-        assert!(!path.exists(), "invalid mesh must not create the target file");
+        assert!(
+            !path.exists(),
+            "invalid mesh must not create the target file"
+        );
 
         let mut bad_vertex = cube();
         bad_vertex.vertices[0][2] = f64::NAN;
-        let err = write_mesh_as(&path, FileFormat::Obj, &bad_vertex, &MeshWriteOptions::default())
-            .unwrap_err()
-            .to_string();
+        let err = write_mesh_as(
+            &path,
+            FileFormat::Obj,
+            &bad_vertex,
+            &MeshWriteOptions::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("non-finite"), "{err}");
         assert!(!path.exists());
 
         let err = write_3mf(&bad_index).unwrap_err().to_string();
         assert!(err.contains("out of range"), "{err}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn binary_stl_rejects_coordinates_outside_f32_range() {
+        let path = std::env::temp_dir().join(format!(
+            "mechanical3d-write-f32-overflow-{}.stl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut huge = cube();
+        huge.vertices[0][0] = 1.0e300;
+        let err = write_mesh_as(&path, FileFormat::Stl, &huge, &MeshWriteOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("f32 range"), "{err}");
+        assert!(
+            !path.exists(),
+            "invalid binary STL must not create target file"
+        );
+        // ASCII STL stores f64 and is allowed, but its facets must carry
+        // finite unit normals rather than NaN from overflow.
+        let mut tri = Mesh {
+            name: "huge".into(),
+            vertices: vec![[0.0, 0.0, 0.0], [1.0e200, 0.0, 0.0], [0.0, 1.0e200, 0.0]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let ascii = write_stl(&tri, true);
+        let text = String::from_utf8(ascii.clone()).unwrap();
+        assert!(
+            text.contains("facet normal 0.000000e0 0.000000e0 1.000000e0"),
+            "{text}"
+        );
+        assert!(!text.contains("NaN"), "{text}");
+        let parsed = read_stl(&ascii).unwrap();
+        assert_eq!(parsed.triangles.len(), 1);
+        tri.vertices[1] = [1.0e-200, 0.0, 0.0];
+        tri.vertices[2] = [0.0, 1.0e-200, 0.0];
+        let n = normal(tri.vertices[0], tri.vertices[1], tri.vertices[2]);
+        assert_eq!(n, [0.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -991,7 +1053,8 @@ mod tests {
  <build><item objectid="1"/></build>
 </model>"#;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(xml.as_bytes()).unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         let err = read_3mf(&bytes).unwrap_err().to_string();
@@ -1030,7 +1093,8 @@ mod tests {
  <build><item objectid="1"/></build>
 </model>"#;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(xml.as_bytes()).unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         let err = read_3mf(&bytes).unwrap_err().to_string();
