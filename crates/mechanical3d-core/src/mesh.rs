@@ -14,12 +14,18 @@ impl BBox {
     pub fn from_points(points: impl Iterator<Item = [f64; 3]>) -> Option<Self> {
         let mut b = Self::empty();
         for p in points {
+            // Reject NaN/Inf on every axis explicitly: `add` compares with
+            // `<`/`>`, so a NaN point would otherwise be silently ignored and
+            // an infinite bound could leak through the axis-0 check.
+            if !p.iter().all(|v| v.is_finite()) {
+                return None;
+            }
             b.add(p);
         }
-        if b.size()[0].is_finite() && b.max[0] >= b.min[0] {
-            Some(b)
-        } else {
+        if b.is_empty() {
             None
+        } else {
+            Some(b)
         }
     }
 
@@ -125,8 +131,8 @@ impl Mesh {
     pub fn surface_area(&self) -> f64 {
         self.triangles
             .iter()
-            .map(|t| {
-                let [a, b, c] = self.tri(t);
+            .filter_map(|t| self.tri(t))
+            .map(|[a, b, c]| {
                 let ab = sub(b, a);
                 let ac = sub(c, a);
                 0.5 * cross(ab, ac).iter().map(|v| v * v).sum::<f64>().sqrt()
@@ -134,10 +140,15 @@ impl Mesh {
             .sum()
     }
 
+    /// Resolve a triangle's vertex positions. Triangles with an out-of-range
+    /// index are skipped instead of being treated as touching the origin,
+    /// which would silently corrupt volume, area and centroid results.
     #[inline]
-    fn tri(&self, t: &[u32; 3]) -> [[f64; 3]; 3] {
-        let get = |i: u32| self.vertices.get(i as usize).copied().unwrap_or([0.0; 3]);
-        [get(t[0]), get(t[1]), get(t[2])]
+    fn tri(&self, t: &[u32; 3]) -> Option<[[f64; 3]; 3]> {
+        let a = *self.vertices.get(t[0] as usize)?;
+        let b = *self.vertices.get(t[1] as usize)?;
+        let c = *self.vertices.get(t[2] as usize)?;
+        Some([a, b, c])
     }
 
     /// Signed volume (mm³) computed with the divergence theorem. Positive for
@@ -145,7 +156,9 @@ impl Mesh {
     pub fn signed_volume(&self) -> f64 {
         let mut v = 0.0;
         for t in &self.triangles {
-            let [a, b, c] = self.tri(t);
+            let Some([a, b, c]) = self.tri(t) else {
+                continue;
+            };
             v += dot(a, cross(b, c));
         }
         v / 6.0
@@ -162,7 +175,9 @@ impl Mesh {
         let mut num = [0.0; 3];
         let mut vol = 0.0;
         for t in &self.triangles {
-            let [a, b, c] = self.tri(t);
+            let Some([a, b, c]) = self.tri(t) else {
+                continue;
+            };
             let tv = dot(a, cross(b, c)) / 6.0;
             vol += tv;
             for i in 0..3 {
@@ -205,10 +220,16 @@ impl Mesh {
         let centroid = self.centroid();
 
         // Second moment about the origin (∫ x xᵀ dV) via tetrahedra (0,a,b,c).
+        // Normalize the orientation first: an inside-out (clockwise) mesh has
+        // negative signed tetrahedra, so its raw covariance would be negated
+        // while volume/centroid are already sign-independent.
+        let orientation = if signed_vol < 0.0 { -1.0 } else { 1.0 };
         let mut cov = [[0.0_f64; 3]; 3];
         for t in &self.triangles {
-            let [a, b, c] = self.tri(t);
-            let det = dot(a, cross(b, c));
+            let Some([a, b, c]) = self.tri(t) else {
+                continue;
+            };
+            let det = orientation * dot(a, cross(b, c));
             let s = add(add(a, b), c);
             for i in 0..3 {
                 for j in 0..3 {
@@ -354,4 +375,56 @@ mod tests {
         );
         assert!(mp.inertia_kg_m2[0][1].abs() < 1e-18);
     }
+    #[test]
+    fn bbox_rejects_non_finite_points_on_any_axis() {
+        assert!(BBox::from_points(std::iter::empty()).is_none());
+        assert!(BBox::from_points(
+            [[0.0, 0.0, 0.0], [1.0, f64::NAN, 2.0]].into_iter()
+        )
+        .is_none());
+        assert!(BBox::from_points(
+            [[0.0, 0.0, 0.0], [1.0, 2.0, f64::INFINITY]].into_iter()
+        )
+        .is_none());
+        assert!(BBox::from_points([[f64::NEG_INFINITY, 0.0, 0.0]].into_iter()).is_none());
+        let b = BBox::from_points([[0.0, 1.0, 2.0], [2.0, 4.0, 8.0]].into_iter()).unwrap();
+        assert_eq!(b.min, [0.0, 1.0, 2.0]);
+        assert_eq!(b.max, [2.0, 4.0, 8.0]);
+    }
+
+    #[test]
+    fn out_of_range_triangle_indices_are_ignored_not_zero_filled() {
+        let clean = cube_mesh(10.0);
+        let mut broken = cube_mesh(10.0);
+        broken.triangles.push([0, 1, 99]);
+        assert!((broken.volume() - clean.volume()).abs() < 1e-9);
+        assert!((broken.surface_area() - clean.surface_area()).abs() < 1e-9);
+        for (a, b) in broken.centroid().iter().zip(clean.centroid().iter()) {
+            assert!((a - b).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn inverted_mesh_has_same_positive_mass_properties() {
+        let clean = cube_mesh(10.0);
+        let mut inverted = cube_mesh(10.0);
+        for t in &mut inverted.triangles {
+            t.swap(1, 2);
+        }
+        assert!((inverted.signed_volume() + clean.signed_volume()).abs() < 1e-9);
+        let a = clean.mass_properties(7.85);
+        let b = inverted.mass_properties(7.85);
+        assert!((a.volume_mm3 - b.volume_mm3).abs() < 1e-9);
+        assert!((a.mass_kg - b.mass_kg).abs() < 1e-15);
+        for i in 0..3 {
+            assert!((a.centroid_mm[i] - b.centroid_mm[i]).abs() < 1e-9);
+            for j in 0..3 {
+                assert!((a.inertia_kg_m2[i][j] - b.inertia_kg_m2[i][j]).abs() < 1e-18);
+            }
+        }
+        assert!(b.inertia_kg_m2[0][0] > 0.0);
+        assert!(b.inertia_kg_m2[1][1] > 0.0);
+        assert!(b.inertia_kg_m2[2][2] > 0.0);
+    }
+
 }

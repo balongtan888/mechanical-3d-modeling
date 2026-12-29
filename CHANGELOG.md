@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-29
+
+### Fixed
+- `BBox::from_points` 显式拒绝任意轴上的 NaN/Inf 点（不再只检查第 0 轴，也不再把 NaN 点静默跳过）；空输入返回 `None`。
+- `Mesh` 计算面积、体积、质心与质量属性时跳过越界顶点索引的三角形，不再将坏索引当作原点参与计算。
+- `Mesh::mass_properties` 先按 signed volume 归一化三角形方向，修复反向（inside-out）网格惯性张量为负/错误的问题；补充非有限包围盒、越界三角形和反向网格回归测试。
+
 ## [0.7.0] - 2026-12-29
 
 ### Fixed
