@@ -565,7 +565,9 @@ fn collect_object(
                 local_v.push([x, y, z]);
             }
         }
-        let base = out.vertices.len() as u32;
+        let local_count = local_v.len();
+        let base = u32::try_from(out.vertices.len())
+            .map_err(|_| anyhow!("3MF: vertex count exceeds u32::MAX"))?;
         for p in &local_v {
             let scaled = [p[0] * scale, p[1] * scale, p[2] * scale];
             let q = match combined {
@@ -576,19 +578,14 @@ fn collect_object(
         }
         if let Some(tris) = mesh.children().find(|n| n.has_tag_name("triangles")) {
             for t in tris.children().filter(|n| n.has_tag_name("triangle")) {
-                let a: u32 = t
-                    .attribute("v1")
-                    .ok_or_else(|| anyhow!("3MF: triangle missing v1"))?
-                    .parse()?;
-                let b: u32 = t
-                    .attribute("v2")
-                    .ok_or_else(|| anyhow!("3MF: triangle missing v2"))?
-                    .parse()?;
-                let c: u32 = t
-                    .attribute("v3")
-                    .ok_or_else(|| anyhow!("3MF: triangle missing v3"))?
-                    .parse()?;
-                out.triangles.push([base + a, base + b, base + c]);
+                let a = triangle_index(t, "v1", local_count)?;
+                let b = triangle_index(t, "v2", local_count)?;
+                let c = triangle_index(t, "v3", local_count)?;
+                let add = |ix: u32| -> Result<u32> {
+                    base.checked_add(ix)
+                        .ok_or_else(|| anyhow!("3MF: triangle vertex index overflow"))
+                };
+                out.triangles.push([add(a)?, add(b)?, add(c)?]);
             }
         }
     }
@@ -612,6 +609,22 @@ fn attr_f64(node: roxmltree::Node<'_, '_>, name: &str) -> Result<f64> {
         .ok_or_else(|| anyhow!("3MF: vertex missing {name}"))?
         .parse()
         .with_context(|| format!("3MF: invalid {name}"))
+}
+
+fn triangle_index(node: roxmltree::Node<'_, '_>, attr: &str, local_count: usize) -> Result<u32> {
+    let raw = node
+        .attribute(attr)
+        .ok_or_else(|| anyhow!("3MF: triangle missing {attr}"))?;
+    let idx: u32 = raw
+        .parse()
+        .with_context(|| format!("3MF: invalid {attr} index {raw}"))?;
+    if idx as usize >= local_count {
+        bail!(
+            "3MF: triangle {attr}={idx} out of range ({} vertices)",
+            local_count
+        );
+    }
+    Ok(idx)
 }
 
 /// 3MF transform: 12 numbers `m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32`,
@@ -666,6 +679,7 @@ fn apply(m: [[f64; 3]; 4], p: [f64; 3]) -> [f64; 3] {
 }
 
 pub fn write_3mf(mesh: &Mesh) -> Result<Vec<u8>> {
+    use std::fmt::Write as _;
     let name = xml_escape(if mesh.name.is_empty() {
         "model"
     } else {
@@ -674,22 +688,22 @@ pub fn write_3mf(mesh: &Mesh) -> Result<Vec<u8>> {
     let mut model = String::new();
     model.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     model.push_str("<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n");
-    model.push_str(&format!(" <metadata name=\"Title\">{name}</metadata>\n"));
-    model.push_str(" <resources>\n  <object id=\"1\" type=\"model\" name=\"");
-    model.push_str(&name);
-    model.push_str("\">\n   <mesh>\n    <vertices>\n");
+    let _ = writeln!(model, " <metadata name=\"Title\">{name}</metadata>");
+    let _ = write!(model, " <resources>\n  <object id=\"1\" type=\"model\" name=\"{name}\">\n   <mesh>\n    <vertices>\n");
     for v in &mesh.vertices {
-        model.push_str(&format!(
-            "     <vertex x=\"{:.6}\" y=\"{:.6}\" z=\"{:.6}\" />\n",
+        let _ = writeln!(
+            model,
+            "     <vertex x=\"{:.6}\" y=\"{:.6}\" z=\"{:.6}\" />",
             v[0], v[1], v[2]
-        ));
+        );
     }
     model.push_str("    </vertices>\n    <triangles>\n");
     for t in &mesh.triangles {
-        model.push_str(&format!(
-            "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" />\n",
+        let _ = writeln!(
+            model,
+            "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" />",
             t[0], t[1], t[2]
-        ));
+        );
     }
     model.push_str("    </triangles>\n   </mesh>\n  </object>\n </resources>\n <build>\n  <item objectid=\"1\" />\n </build>\n</model>\n");
 
@@ -834,5 +848,23 @@ mod tests {
         let r = read_3mf(&bytes).unwrap();
         assert_eq!(r.triangles.len(), 12);
         assert!((r.volume() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn three_mf_rejects_triangle_index_out_of_range() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources><object id="1" type="model"><mesh>
+  <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+  <triangles><triangle v1="0" v2="1" v3="3"/></triangles>
+ </mesh></object></resources>
+ <build><item objectid="1"/></build>
+</model>"#;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let err = read_3mf(&bytes).unwrap_err().to_string();
+        assert!(err.contains("out of range"), "{err}");
     }
 }

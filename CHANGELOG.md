@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-29
+
+### Fixed
+- 3MF 解析校验三角形引用的顶点索引必须在当前对象顶点范围内并检查全局索引溢出，补充越界 3MF 回归测试。
+
+### Changed
+- `write_3mf` 改用 `write!`/`writeln!` 直接写入模型字符串，移除每个顶点、三角形的 `format!` 临时字符串分配。
+
 ## [0.5.0] - 2026-12-29
 
 ### Fixed
