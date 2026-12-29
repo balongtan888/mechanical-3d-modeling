@@ -122,9 +122,19 @@ fn read_stl_binary(bytes: &[u8]) -> Result<Mesh> {
             let o = off + 12 + k * 4;
             f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
         };
-        let a = push([f(0), f(1), f(2)], &mut dedup, &mut vertices);
-        let b = push([f(3), f(4), f(5)], &mut dedup, &mut vertices);
-        let c = push([f(6), f(7), f(8)], &mut dedup, &mut vertices);
+        let a_pt = [f(0), f(1), f(2)];
+        let b_pt = [f(3), f(4), f(5)];
+        let c_pt = [f(6), f(7), f(8)];
+        if [a_pt, b_pt, c_pt]
+            .iter()
+            .flatten()
+            .any(|x| !x.is_finite())
+        {
+            bail!("STL: non-finite vertex coordinate in binary STL");
+        }
+        let a = push(a_pt, &mut dedup, &mut vertices);
+        let b = push(b_pt, &mut dedup, &mut vertices);
+        let c = push(c_pt, &mut dedup, &mut vertices);
         triangles.push([a, b, c]);
     }
     Ok(Mesh {
@@ -152,11 +162,14 @@ fn read_stl_ascii(bytes: &[u8]) -> Result<Mesh> {
             Some("vertex") => {
                 let mut c = [0.0_f64; 3];
                 for slot in c.iter_mut() {
-                    *slot = it
+                    let tok = it
                         .next()
-                        .ok_or_else(|| anyhow!("STL: vertex with fewer than 3 coordinates"))?
-                        .parse()
-                        .context("STL: invalid vertex coordinate")?;
+                        .ok_or_else(|| anyhow!("STL: vertex with fewer than 3 coordinates"))?;
+                    let value: f64 = tok.parse().context("STL: invalid vertex coordinate")?;
+                    if !value.is_finite() {
+                        bail!("STL: non-finite vertex coordinate {tok}");
+                    }
+                    *slot = value;
                 }
                 let key = [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()];
                 let idx = *dedup.entry(key).or_insert_with(|| {
@@ -270,9 +283,16 @@ pub fn read_obj(bytes: &[u8]) -> Result<Mesh> {
                     let Some(tok) = it.next() else {
                         bail!("OBJ line {}: vertex needs 3 coordinates", ln + 1);
                     };
-                    *slot = tok
-                        .parse()
-                        .with_context(|| format!("OBJ line {}: invalid vertex coordinate {tok}", ln + 1))?;
+                    let value: f64 = tok.parse().with_context(|| {
+                        format!("OBJ line {}: invalid vertex coordinate {tok}", ln + 1)
+                    })?;
+                    if !value.is_finite() {
+                        bail!(
+                            "OBJ line {}: non-finite vertex coordinate {tok}",
+                            ln + 1
+                        );
+                    }
+                    *slot = value;
                 }
                 vertices.push(c);
             }
@@ -365,7 +385,12 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
             }
             Some("element") => {
                 let kind = it.next().unwrap_or("");
-                let n: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let Some(count_tok) = it.next() else {
+                    bail!("PLY: element {kind} is missing a count");
+                };
+                let n: usize = count_tok
+                    .parse()
+                    .with_context(|| format!("PLY: element {kind} has invalid count {count_tok}"))?;
                 if kind == "vertex" {
                     vertex_count = n;
                 } else if kind == "face" {
@@ -378,32 +403,47 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
     if !saw_end {
         bail!("PLY: missing end_header");
     }
-    let mut vertices = Vec::with_capacity(vertex_count);
+    // Do not trust header counts for preallocation: a malformed file can
+    // declare billions of elements in a few bytes.
+    let mut vertices = Vec::with_capacity(vertex_count.min(4096));
     for vi in 0..vertex_count {
-        let Some(line) = lines.next() else { break };
+        let Some(line) = lines.next() else {
+            bail!(
+                "PLY: truncated vertex data: expected {vertex_count} vertices, got {vi}"
+            );
+        };
         let mut it = line.split_whitespace();
         let mut c = [0.0_f64; 3];
         for slot in c.iter_mut() {
             let tok = it.next().ok_or_else(|| {
                 anyhow!("PLY: vertex {} has fewer than 3 coordinates", vi + 1)
             })?;
-            *slot = tok
+            let value: f64 = tok
                 .parse()
                 .with_context(|| format!("PLY: invalid vertex {} coordinate {tok}", vi + 1))?;
+            if !value.is_finite() {
+                bail!(
+                    "PLY: non-finite vertex {} coordinate {tok}",
+                    vi + 1
+                );
+            }
+            *slot = value;
         }
         vertices.push(c);
     }
-    let mut triangles = Vec::with_capacity(face_count);
+    let mut triangles = Vec::with_capacity(face_count.min(4096));
     for fi in 0..face_count {
-        let Some(line) = lines.next() else { break };
+        let Some(line) = lines.next() else {
+            bail!("PLY: truncated face data: expected {face_count} faces, got {fi}");
+        };
         let mut it = line.split_whitespace();
         let Some(count_tok) = it.next() else {
-            continue;
+            bail!("PLY: face {} is empty", fi + 1);
         };
         let n: usize = count_tok
             .parse()
             .with_context(|| format!("PLY: face {} has invalid vertex count {count_tok}", fi + 1))?;
-        let mut idx: Vec<u32> = Vec::with_capacity(n);
+        let mut idx: Vec<u32> = Vec::with_capacity(n.min(16));
         for _ in 0..n {
             let tok = it.next().ok_or_else(|| {
                 anyhow!("PLY: face {} lists fewer indices than its count {}", fi + 1, n)
@@ -605,10 +645,14 @@ fn collect_object(
 }
 
 fn attr_f64(node: roxmltree::Node<'_, '_>, name: &str) -> Result<f64> {
-    node.attribute(name)
-        .ok_or_else(|| anyhow!("3MF: vertex missing {name}"))?
-        .parse()
-        .with_context(|| format!("3MF: invalid {name}"))
+    let raw = node
+        .attribute(name)
+        .ok_or_else(|| anyhow!("3MF: vertex missing {name}"))?;
+    let value: f64 = raw.parse().with_context(|| format!("3MF: invalid {name}"))?;
+    if !value.is_finite() {
+        bail!("3MF: non-finite vertex {name}");
+    }
+    Ok(value)
 }
 
 fn triangle_index(node: roxmltree::Node<'_, '_>, attr: &str, local_count: usize) -> Result<u32> {
@@ -637,6 +681,9 @@ fn parse_transform(s: &str) -> Result<[[f64; 3]; 4]> {
         .context("3MF: invalid transform")?;
     if nums.len() != 12 {
         bail!("3MF: transform needs 12 numbers, got {}", nums.len());
+    }
+    if nums.iter().any(|x| !x.is_finite()) {
+        bail!("3MF: transform contains non-finite values");
     }
     Ok([
         [nums[0], nums[1], nums[2]],
@@ -866,5 +913,63 @@ mod tests {
         let bytes = zip.finish().unwrap().into_inner();
         let err = read_3mf(&bytes).unwrap_err().to_string();
         assert!(err.contains("out of range"), "{err}");
+    }
+
+    #[test]
+    fn mesh_parsers_reject_non_finite_coordinates() {
+        let stl = b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 NaN\nendloop\nendfacet\nendsolid x\n";
+        let err = read_stl(stl).unwrap_err().to_string();
+        assert!(err.contains("non-finite"), "{err}");
+
+        let mut binary = vec![0u8; 84];
+        binary[80..84].copy_from_slice(&1u32.to_le_bytes());
+        binary.extend_from_slice(&[0u8; 50]);
+        let nan = f32::NAN.to_le_bytes();
+        binary[84 + 12..84 + 16].copy_from_slice(&nan);
+        let err = read_stl(&binary).unwrap_err().to_string();
+        assert!(err.contains("non-finite"), "{err}");
+
+        let obj = b"v NaN 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        let err = read_obj(obj).unwrap_err().to_string();
+        assert!(err.contains("non-finite"), "{err}");
+
+        let mut ply = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n".to_vec();
+        ply.extend_from_slice(b"inf 0 0\n1 0 0\n0 1 0\n3 0 1 2\n");
+        let err = read_ply(&ply).unwrap_err().to_string();
+        assert!(err.contains("non-finite"), "{err}");
+
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources><object id="1" type="model"><mesh>
+  <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="NaN" z="0"/></vertices>
+  <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+ </mesh></object></resources>
+ <build><item objectid="1"/></build>
+</model>"#;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(MODEL_PATH, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let err = read_3mf(&bytes).unwrap_err().to_string();
+        assert!(err.contains("non-finite"), "{err}");
+    }
+
+    #[test]
+    fn ply_rejects_truncated_sections_and_huge_counts() {
+        let header = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n";
+        let mut short_vertices = header.to_vec();
+        short_vertices.extend_from_slice(b"0 0 0\n1 0 0\n");
+        let err = read_ply(&short_vertices).unwrap_err().to_string();
+        assert!(err.contains("truncated vertex data"), "{err}");
+
+        let mut short_faces = header.to_vec();
+        short_faces.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n");
+        let err = read_ply(&short_faces).unwrap_err().to_string();
+        assert!(err.contains("truncated face data"), "{err}");
+
+        let mut huge_count = header.to_vec();
+        huge_count.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n4294967295 0 1 2\n");
+        let err = read_ply(&huge_count).unwrap_err().to_string();
+        assert!(err.contains("fewer indices"), "{err}");
     }
 }

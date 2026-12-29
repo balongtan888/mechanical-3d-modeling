@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-29
+
+### Fixed
+- STL（ASCII/二进制）、OBJ、PLY、3MF 解析拒绝 NaN/Inf 等非有限坐标与变换，避免后续法线、包围盒与体积计算被污染；补充回归测试。
+- PLY 解析对截断的顶点/面数据返回错误而非静默输出半截网格；不再按不可信头部计数直接预分配巨大向量，并限制单行面索引的初始分配，避免恶意文件触发内存耗尽；补充回归测试。
+
 ## [0.6.0] - 2026-12-29
 
 ### Fixed
