@@ -231,6 +231,15 @@ impl Mesh {
     pub fn watertight(&self) -> WatertightReport {
         let mut edges: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.triangles.len() * 2);
         for t in &self.triangles {
+            // Match the other geometry queries: triangles with out-of-range
+            // vertex indices and zero-area triangles with repeated indices do
+            // not represent real faces and must not add phantom edges.
+            if self.tri(t).is_none() {
+                continue;
+            }
+            if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+                continue;
+            }
             for (i, j) in [(0, 1), (1, 2), (2, 0)] {
                 let a = t[i].min(t[j]);
                 let b = t[i].max(t[j]);
@@ -460,6 +469,16 @@ mod tests {
         for (a, b) in broken.centroid().iter().zip(clean.centroid().iter()) {
             assert!((a - b).abs() < 1e-9);
         }
+        let report = broken.watertight();
+        assert!(report.closed, "invalid triangle must not open the shell: {report:?}");
+        assert_eq!(report.boundary_edges, 0);
+        assert_eq!(report.non_manifold_edges, 0);
+
+        let mut with_degenerate = clean.clone();
+        with_degenerate.triangles.push([0, 0, 0]);
+        with_degenerate.triangles.push([1, 1, 2]);
+        let report = with_degenerate.watertight();
+        assert!(report.closed, "zero-area triangles must not add edges: {report:?}");
     }
 
     #[test]

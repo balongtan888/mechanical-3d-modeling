@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-29
+
+### Fixed
+- 网格水密性检查跳过越界或重复索引的退化三角形，不再为无效面制造幽灵边，修复损坏网格被误判为非闭合或多重非流形；扩展回归测试。
+- STEP 单位统计修复 `CONVERSION_BASED_UNIT('INCH'/'FOOT'/'YARD')` 因在字符串字面量外查找而永不识别的问题，并忽略注释或字符串中的伪声明；新增回归测试。
+
 ## [0.13.0] - 2026-12-29
 
 ### Fixed

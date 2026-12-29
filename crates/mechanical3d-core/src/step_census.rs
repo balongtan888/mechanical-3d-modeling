@@ -250,6 +250,36 @@ fn contains_outside_literals(text: &str, needle: &str) -> bool {
     find_section(text, needle).is_some()
 }
 
+/// Find an exact STEP string literal value outside comments. Quoted unit names
+/// such as `'INCH'` live inside string literals, so `contains_outside_literals`
+/// can never match them; this helper scans strings instead of skipping them.
+fn contains_step_string(text: &str, value: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                let end = skip_string(bytes, i);
+                if let Some(s) = unquote_step_string(&text[i..end]) {
+                    if s.eq_ignore_ascii_case(value) {
+                        return true;
+                    }
+                }
+                i = end;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                if let Some(rel) = text.get(i + 2..).and_then(|rest| rest.find("*/")) {
+                    i += 2 + rel + 2;
+                } else {
+                    break;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 fn skip_string(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
@@ -401,11 +431,11 @@ fn detect_length_unit(data: &str) -> Option<String> {
     if contains_outside_literals(data, "SI_UNIT(.MICRO.,.METRE.)") {
         return Some("um".into());
     }
-    for (needle, unit) in [("'INCH'", "inch"), ("'FOOT'", "foot"), ("'YARD'", "yard")] {
-        if contains_outside_literals(data, needle)
-            && contains_outside_literals(data, "CONVERSION_BASED_UNIT")
-        {
-            return Some(unit.into());
+    if contains_outside_literals(data, "CONVERSION_BASED_UNIT") {
+        for (name, unit) in [("INCH", "inch"), ("FOOT", "foot"), ("YARD", "yard")] {
+            if contains_step_string(data, name) {
+                return Some(unit.into());
+            }
         }
     }
     None
@@ -491,6 +521,31 @@ END-ISO-10303-21;
         assert_eq!(c.solids, 1);
         assert!(!c.entity_counts.contains_key("FILE_DESCRIPTION"));
         assert_eq!(c.length_unit, None);
+    }
+
+    #[test]
+    fn census_detects_conversion_based_imperial_units() {
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1 = CONVERSION_BASED_UNIT('INCH',#2);
+#2 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#3);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        assert_eq!(step_census(src).length_unit.as_deref(), Some("inch"));
+
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+/* CONVERSION_BASED_UNIT('FOOT',#2); */
+#1 = SI_UNIT(.MILLI.,.METRE.);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        assert_eq!(step_census(src).length_unit.as_deref(), Some("mm"));
     }
 
     #[test]
