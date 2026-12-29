@@ -270,7 +270,9 @@ pub fn read_obj(bytes: &[u8]) -> Result<Mesh> {
                     let Some(tok) = it.next() else {
                         bail!("OBJ line {}: vertex needs 3 coordinates", ln + 1);
                     };
-                    *slot = tok.parse().unwrap_or(0.0);
+                    *slot = tok
+                        .parse()
+                        .with_context(|| format!("OBJ line {}: invalid vertex coordinate {tok}", ln + 1))?;
                 }
                 vertices.push(c);
             }
@@ -377,29 +379,48 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
         bail!("PLY: missing end_header");
     }
     let mut vertices = Vec::with_capacity(vertex_count);
-    for _ in 0..vertex_count {
+    for vi in 0..vertex_count {
         let Some(line) = lines.next() else { break };
-        let nums: Vec<f64> = line
-            .split_whitespace()
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if nums.len() < 3 {
-            bail!("PLY: vertex line with fewer than 3 coordinates");
+        let mut it = line.split_whitespace();
+        let mut c = [0.0_f64; 3];
+        for slot in c.iter_mut() {
+            let tok = it.next().ok_or_else(|| {
+                anyhow!("PLY: vertex {} has fewer than 3 coordinates", vi + 1)
+            })?;
+            *slot = tok
+                .parse()
+                .with_context(|| format!("PLY: invalid vertex {} coordinate {tok}", vi + 1))?;
         }
-        vertices.push([nums[0], nums[1], nums[2]]);
+        vertices.push(c);
     }
     let mut triangles = Vec::with_capacity(face_count);
-    for _ in 0..face_count {
+    for fi in 0..face_count {
         let Some(line) = lines.next() else { break };
-        let nums: Vec<i64> = line
-            .split_whitespace()
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if nums.is_empty() {
+        let mut it = line.split_whitespace();
+        let Some(count_tok) = it.next() else {
             continue;
+        };
+        let n: usize = count_tok
+            .parse()
+            .with_context(|| format!("PLY: face {} has invalid vertex count {count_tok}", fi + 1))?;
+        let mut idx: Vec<u32> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let tok = it.next().ok_or_else(|| {
+                anyhow!("PLY: face {} lists fewer indices than its count {}", fi + 1, n)
+            })?;
+            let raw: i64 = tok
+                .parse()
+                .with_context(|| format!("PLY: face {} has invalid index {tok}", fi + 1))?;
+            if raw < 0 || raw as usize >= vertices.len() {
+                bail!(
+                    "PLY: face {} index {} out of range ({} vertices)",
+                    fi + 1,
+                    raw,
+                    vertices.len()
+                );
+            }
+            idx.push(raw as u32);
         }
-        let n = nums[0] as usize;
-        let idx: Vec<u32> = nums.iter().skip(1).take(n).map(|v| *v as u32).collect();
         if idx.len() >= 3 {
             for k in 1..idx.len() - 1 {
                 triangles.push([idx[0], idx[k], idx[k + 1]]);
@@ -776,6 +797,26 @@ mod tests {
         assert_eq!(m.triangles.len(), 2);
         assert_eq!(m.triangles[0], [0, 1, 2]);
         assert_eq!(m.triangles[1], [0, 2, 3]);
+    }
+
+    #[test]
+    fn obj_rejects_non_numeric_vertex_coordinates() {
+        let obj = b"v 1.0 nope 2.0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 2 3 4\n";
+        let err = read_obj(obj).unwrap_err().to_string();
+        assert!(err.contains("invalid vertex coordinate"), "{err}");
+    }
+
+    #[test]
+    fn ply_rejects_negative_and_out_of_range_face_indices() {
+        let header = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n";
+        let mut negative = header.to_vec();
+        negative.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n3 0 1 -2\n");
+        let err = read_ply(&negative).unwrap_err().to_string();
+        assert!(err.contains("out of range"), "{err}");
+        let mut beyond = header.to_vec();
+        beyond.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n3 0 1 3\n");
+        let err = read_ply(&beyond).unwrap_err().to_string();
+        assert!(err.contains("out of range"), "{err}");
     }
 
     #[test]
