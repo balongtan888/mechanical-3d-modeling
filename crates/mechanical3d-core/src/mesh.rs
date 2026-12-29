@@ -161,17 +161,36 @@ impl Mesh {
         Some([a, b, c])
     }
 
-    /// Signed volume (mm³) computed with the divergence theorem. Positive for
-    /// outward-facing counter-clockwise triangles.
-    pub fn signed_volume(&self) -> f64 {
+    /// A reference point near the mesh used to keep volume and inertia
+    /// integrals translation-invariant. Using the global origin makes a part
+    /// translated far from (0,0,0) lose all precision to cancellation.
+    fn reference_origin(&self) -> [f64; 3] {
+        self.triangles
+            .iter()
+            .find_map(|t| self.tri(t))
+            .map(|[a, _, _]| a)
+            .unwrap_or([0.0; 3])
+    }
+
+    fn signed_volume_about(&self, origin: [f64; 3]) -> f64 {
         let mut v = 0.0;
         for t in &self.triangles {
             let Some([a, b, c]) = self.tri(t) else {
                 continue;
             };
+            let a = sub(a, origin);
+            let b = sub(b, origin);
+            let c = sub(c, origin);
             v += dot(a, cross(b, c));
         }
         v / 6.0
+    }
+
+    /// Signed volume (mm³) computed with the divergence theorem. Positive for
+    /// outward-facing counter-clockwise triangles.
+    pub fn signed_volume(&self) -> f64 {
+        let origin = self.reference_origin();
+        self.signed_volume_about(origin)
     }
 
     /// Enclosed volume, mm³.
@@ -182,12 +201,16 @@ impl Mesh {
     /// Volume centroid in mm (falls back to the bounding-box centre when the
     /// mesh is degenerate or open).
     pub fn centroid(&self) -> [f64; 3] {
+        let origin = self.reference_origin();
         let mut num = [0.0; 3];
         let mut vol = 0.0;
         for t in &self.triangles {
             let Some([a, b, c]) = self.tri(t) else {
                 continue;
             };
+            let a = sub(a, origin);
+            let b = sub(b, origin);
+            let c = sub(c, origin);
             let tv = dot(a, cross(b, c)) / 6.0;
             vol += tv;
             for i in 0..3 {
@@ -195,7 +218,10 @@ impl Mesh {
             }
         }
         if vol.abs() > 1e-12 {
-            [num[0] / vol, num[1] / vol, num[2] / vol]
+            let cx = num[0] / vol;
+            let cy = num[1] / vol;
+            let cz = num[2] / vol;
+            [origin[0] + cx, origin[1] + cy, origin[2] + cz]
         } else {
             self.bounds().map(|b| b.center()).unwrap_or([0.0; 3])
         }
@@ -225,11 +251,14 @@ impl Mesh {
     /// a closed surface; for open meshes the volume-derived values are only
     /// meaningful when the mesh happens to form a closed shell.
     pub fn mass_properties(&self, density_g_cm3: f64) -> MassProperties {
-        let signed_vol = self.signed_volume();
+        let origin = self.reference_origin();
+        let signed_vol = self.signed_volume_about(origin);
         let volume_mm3 = signed_vol.abs();
         let centroid = self.centroid();
 
-        // Second moment about the origin (∫ x xᵀ dV) via tetrahedra (0,a,b,c).
+        // Second moment about the local reference origin (∫ x xᵀ dV) via
+        // tetrahedra (origin,a,b,c). Working in local coordinates avoids the
+        // catastrophic cancellation of parts placed far from the world origin.
         // Normalize the orientation first: an inside-out (clockwise) mesh has
         // negative signed tetrahedra, so its raw covariance would be negated
         // while volume/centroid are already sign-independent.
@@ -239,6 +268,9 @@ impl Mesh {
             let Some([a, b, c]) = self.tri(t) else {
                 continue;
             };
+            let a = sub(a, origin);
+            let b = sub(b, origin);
+            let c = sub(c, origin);
             let det = orientation * dot(a, cross(b, c));
             let s = add(add(a, b), c);
             for i in 0..3 {
@@ -255,8 +287,9 @@ impl Mesh {
                 i_origin[i][j] = if i == j { tr } else { 0.0 } - cov[i][j];
             }
         }
-        // Parallel axis theorem: I_c = I_o − V (|c|² E − c cᵀ)
-        let c = centroid;
+        // Parallel axis theorem: I_c = I_o − V (|c|² E − c cᵀ), with c measured
+        // from the same local reference origin as I_o.
+        let c = sub(centroid, origin);
         let c2 = dot(c, c);
         let mut i_c = [[0.0_f64; 3]; 3];
         for i in 0..3 {
@@ -426,6 +459,44 @@ mod tests {
         assert!((broken.surface_area() - clean.surface_area()).abs() < 1e-9);
         for (a, b) in broken.centroid().iter().zip(clean.centroid().iter()) {
             assert!((a - b).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn translated_mesh_preserves_mass_properties() {
+        let base = cube_mesh(10.0);
+        let offset = [1.0e9, -2.0e9, 3.0e9];
+        let moved = base.map_vertices(|p| add(p, offset));
+        assert!(
+            (moved.signed_volume() - 1000.0).abs() < 1e-2,
+            "volume was {}",
+            moved.signed_volume()
+        );
+        let c = moved.centroid();
+        for (i, expected) in [1.0e9 + 5.0, -2.0e9 + 5.0, 3.0e9 + 5.0]
+            .into_iter()
+            .enumerate()
+        {
+            assert!((c[i] - expected).abs() < 1e-3, "centroid[{i}]={}", c[i]);
+        }
+        let mp = moved.mass_properties(7.85);
+        assert!((mp.volume_mm3 - 1000.0).abs() < 1e-2, "{}", mp.volume_mm3);
+        assert!((mp.mass_kg - 0.00785).abs() < 1e-9, "{}", mp.mass_kg);
+        let expect = mp.mass_kg * 0.01 * 0.01 / 6.0;
+        for (i, row) in mp.inertia_kg_m2.iter().enumerate() {
+            assert!(
+                (row[i] - expect).abs() < expect * 1e-4,
+                "I[{i}][{i}]={} expected {expect}",
+                row[i]
+            );
+            for (j, value) in row.iter().enumerate() {
+                if i != j {
+                    assert!(
+                        value.abs() < expect * 1e-4,
+                        "I[{i}][{j}]={value}"
+                    );
+                }
+            }
         }
     }
 

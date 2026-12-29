@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-29
+
+### Fixed
+- 体积、质心与质量属性计算改以网格局部参考点为原点平移后再积分，修复远离世界原点的零件因大数相消导致体积、质心与转动惯量严重失真；新增长距离平移回归测试。
+
 ## [0.12.0] - 2026-12-29
 
 ### Fixed
