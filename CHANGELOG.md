@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-29
+
+### Fixed
+- STEP 普查的节区、HEADER 实体与单位探测改为跳过字符串字面量与 `/* ... */` 注释并检查关键词边界：注释或文件描述中出现 `HEADER;`、`DATA;`、`ENDSEC;`、`FILE_NAME(` 或单位文本时不再截断数据区、误解析头字段或误判长度单位；新增回归测试。
+- 单位识别仅匹配字面量之外的真实 STEP 单位声明，产品名或注释中出现的 `SI_UNIT(...)` 不再触发误判。
+
 ## [0.10.0] - 2026-12-29
 
 ### Fixed

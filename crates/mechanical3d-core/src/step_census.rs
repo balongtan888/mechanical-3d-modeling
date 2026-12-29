@@ -201,10 +201,53 @@ fn find_section(text: &str, needle: &str) -> Option<usize> {
 }
 
 fn find_section_from(text: &str, needle: &str, from: usize) -> Option<usize> {
-    if from >= text.len() {
+    find_outside_literals(text, needle, from)
+}
+
+fn is_step_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Find `needle` outside STEP string literals and `/* ... */` comments.
+/// RAW `.find()` would happily match `HEADER;`, `DATA;`, `ENDSEC;` or entity
+/// names inside a file description or comment and corrupt the census slice.
+fn find_outside_literals(text: &str, needle: &str, from: usize) -> Option<usize> {
+    if needle.is_empty() || from >= text.len() {
         return None;
     }
-    text[from..].find(needle).map(|p| p + from)
+    let bytes = text.as_bytes();
+    let needle = needle.as_bytes();
+    let mut i = from;
+    while i + needle.len() <= bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                i = skip_string(bytes, i);
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                let rel = text.get(i + 2..)?.find("*/")?;
+                i += 2 + rel + 2;
+                continue;
+            }
+            _ => {}
+        }
+        if &bytes[i..i + needle.len()] == needle {
+            let end = i + needle.len();
+            let check_before = is_step_word_byte(needle[0]);
+            let check_after = is_step_word_byte(needle[needle.len() - 1]);
+            let before_ok = !check_before || i == 0 || !is_step_word_byte(bytes[i - 1]);
+            let after_ok = !check_after || end >= bytes.len() || !is_step_word_byte(bytes[end]);
+            if before_ok && after_ok {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn contains_outside_literals(text: &str, needle: &str) -> bool {
+    find_section(text, needle).is_some()
 }
 
 fn skip_string(bytes: &[u8], start: usize) -> usize {
@@ -279,9 +322,9 @@ fn parse_header(text: &str) -> StepHeader {
         .unwrap_or(text.len().min(header_start + 65536));
     let header = &text[header_start..header_end];
 
-    if let Some(pos) = header.find("FILE_DESCRIPTION") {
-        if let Some(p) = header[pos..].find('(') {
-            if let Some(args) = call_args(header, pos + p) {
+    if let Some(pos) = find_section(header, "FILE_DESCRIPTION") {
+        if let Some(open) = find_section_from(header, "(", pos) {
+            if let Some(args) = call_args(header, open) {
                 if let Some(first) = args.first() {
                     h.file_description = parse_string_list(first);
                 }
@@ -291,9 +334,9 @@ fn parse_header(text: &str) -> StepHeader {
             }
         }
     }
-    if let Some(pos) = header.find("FILE_NAME") {
-        if let Some(p) = header[pos..].find('(') {
-            if let Some(args) = call_args(header, pos + p) {
+    if let Some(pos) = find_section(header, "FILE_NAME") {
+        if let Some(open) = find_section_from(header, "(", pos) {
+            if let Some(args) = call_args(header, open) {
                 let unq = |i: usize| -> String {
                     args.get(i)
                         .and_then(|a| unquote_step_string(a.trim()))
@@ -314,9 +357,9 @@ fn parse_header(text: &str) -> StepHeader {
             }
         }
     }
-    if let Some(pos) = header.find("FILE_SCHEMA") {
-        if let Some(p) = header[pos..].find('(') {
-            if let Some(args) = call_args(header, pos + p) {
+    if let Some(pos) = find_section(header, "FILE_SCHEMA") {
+        if let Some(open) = find_section_from(header, "(", pos) {
+            if let Some(args) = call_args(header, open) {
                 if let Some(first) = args.first() {
                     h.file_schema = parse_string_list(first);
                 }
@@ -346,20 +389,22 @@ fn parse_string_list(s: &str) -> Vec<String> {
 }
 
 fn detect_length_unit(data: &str) -> Option<String> {
-    if data.contains("SI_UNIT(.MILLI.,.METRE.)") {
+    if contains_outside_literals(data, "SI_UNIT(.MILLI.,.METRE.)") {
         return Some("mm".into());
     }
-    if data.contains("SI_UNIT($,.METRE.)") {
+    if contains_outside_literals(data, "SI_UNIT($,.METRE.)") {
         return Some("m".into());
     }
-    if data.contains("SI_UNIT(.CENTI.,.METRE.)") {
+    if contains_outside_literals(data, "SI_UNIT(.CENTI.,.METRE.)") {
         return Some("cm".into());
     }
-    if data.contains("SI_UNIT(.MICRO.,.METRE.)") {
+    if contains_outside_literals(data, "SI_UNIT(.MICRO.,.METRE.)") {
         return Some("um".into());
     }
     for (needle, unit) in [("'INCH'", "inch"), ("'FOOT'", "foot"), ("'YARD'", "yard")] {
-        if data.contains(needle) && data.contains("CONVERSION_BASED_UNIT") {
+        if contains_outside_literals(data, needle)
+            && contains_outside_literals(data, "CONVERSION_BASED_UNIT")
+        {
             return Some(unit.into());
         }
     }
@@ -413,6 +458,39 @@ END-ISO-10303-21;
         assert_eq!(c.cylinders, 1);
         assert_eq!(c.cylinder_radii.len(), 1);
         assert_eq!(c.cylinder_radii[0].radius, 2.0);
+    }
+
+    #[test]
+    fn census_ignores_section_and_unit_tokens_inside_comments_and_strings() {
+        let src = r#"ISO-10303-21;
+/* HEADER; DATA; ENDSEC; SI_UNIT(.MILLI.,.METRE.) */
+HEADER;
+FILE_DESCRIPTION(('DESCRIPTION FILE_NAME( fake ) DATA; ENDSEC;'),'2;1');
+FILE_NAME('real.step','2026-12-29T10:00:00',('Alice'),('Acme'),'pre','orig','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+/* DATA; CYLINDRICAL_SURFACE('',#3,99.0) SI_UNIT(.MILLI.,.METRE.) */
+#1 = PRODUCT('P-1','name ENDSEC; comma, inside SI_UNIT(.MILLI.,.METRE.)','',(#2));
+#2 = CYLINDRICAL_SURFACE('',#3,2.5);
+#3 = MANIFOLD_SOLID_BREP('solid',#4);
+#4 = AXIS2_PLACEMENT_3D('',#5,#6,#7);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        let c = step_census(src);
+        assert_eq!(c.header.file_name, "real.step");
+        assert_eq!(c.header.author, vec!["Alice"]);
+        assert_eq!(
+            c.products,
+            vec!["name ENDSEC; comma, inside SI_UNIT(.MILLI.,.METRE.)"]
+        );
+        assert_eq!(c.cylinders, 1);
+        assert_eq!(c.cylinder_radii.len(), 1);
+        assert_eq!(c.cylinder_radii[0].radius, 2.5);
+        assert_eq!(c.solids, 1);
+        assert!(!c.entity_counts.contains_key("FILE_DESCRIPTION"));
+        assert_eq!(c.length_unit, None);
     }
 
     #[test]
