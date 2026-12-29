@@ -34,6 +34,28 @@ pub fn read_mesh_as(path: &Path, format: FileFormat) -> Result<Mesh> {
     Ok(mesh)
 }
 
+/// Reject meshes that would serialize invalid geometry (NaN/Inf coordinates
+/// or triangle indices outside the vertex array) instead of writing zeroed or
+/// non-finite data into an exchange file.
+fn validate_mesh_for_write(mesh: &Mesh) -> Result<()> {
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        if !v.iter().all(|x| x.is_finite()) {
+            bail!("mesh vertex {i} has a non-finite coordinate");
+        }
+    }
+    let vertex_count = mesh.vertices.len();
+    for (i, t) in mesh.triangles.iter().enumerate() {
+        for &ix in t {
+            if ix as usize >= vertex_count {
+                bail!(
+                    "mesh triangle {i} index {ix} out of range ({vertex_count} vertices)"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes a triangle mesh, dispatching on `format`.
 pub fn write_mesh_as(
     path: &Path,
@@ -41,6 +63,7 @@ pub fn write_mesh_as(
     mesh: &Mesh,
     opts: &MeshWriteOptions,
 ) -> Result<()> {
+    validate_mesh_for_write(mesh)?;
     let bytes = match format {
         FileFormat::Stl => write_stl(mesh, opts.ascii),
         FileFormat::Obj => write_obj(mesh),
@@ -726,6 +749,7 @@ fn apply(m: [[f64; 3]; 4], p: [f64; 3]) -> [f64; 3] {
 }
 
 pub fn write_3mf(mesh: &Mesh) -> Result<Vec<u8>> {
+    validate_mesh_for_write(mesh)?;
     use std::fmt::Write as _;
     let name = xml_escape(if mesh.name.is_empty() {
         "model"
@@ -895,6 +919,35 @@ mod tests {
         let r = read_3mf(&bytes).unwrap();
         assert_eq!(r.triangles.len(), 12);
         assert!((r.volume() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn write_rejects_out_of_range_indices_and_non_finite_vertices() {
+        let path = std::env::temp_dir().join(format!(
+            "mechanical3d-write-invalid-{}.stl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut bad_index = cube();
+        bad_index.triangles[0] = [0, 1, 99];
+        let err = write_mesh_as(&path, FileFormat::Stl, &bad_index, &MeshWriteOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("out of range"), "{err}");
+        assert!(!path.exists(), "invalid mesh must not create the target file");
+
+        let mut bad_vertex = cube();
+        bad_vertex.vertices[0][2] = f64::NAN;
+        let err = write_mesh_as(&path, FileFormat::Obj, &bad_vertex, &MeshWriteOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("non-finite"), "{err}");
+        assert!(!path.exists());
+
+        let err = write_3mf(&bad_index).unwrap_err().to_string();
+        assert!(err.contains("out of range"), "{err}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-29
+
+### Fixed
+- 网格写出前统一校验顶点坐标有限性与三角形索引范围；`write_mesh_as` 与 `write_3mf` 遇到 NaN/Inf 顶点或越界索引时返回错误且不创建目标文件，不再静默写出零顶点或非有限数据；新增写出拒绝回归测试。
+
 ## [0.8.0] - 2026-12-29
 
 ### Fixed
