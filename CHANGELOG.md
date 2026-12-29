@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-30
+
+### Fixed
+- STL 解析的顶点焊接键把 `-0.0` 与 `+0.0` 规范化为同一键（ASCII f64 与二进制 f32 一致），修复同一几何顶点因符号零被拆成重复顶点、导致水密性检查出现幽灵边界边；新增 ASCII STL 符号零闭合四面体回归测试。
+- 3MF 无 build item 时的回退对象选择改为按文档顺序遍历对象，修复 HashMap 随机迭代顺序导致解析结果不确定、甚至先选中无网格对象直接报错的问题；新增无 build 多对象顺序稳定性回归测试。
+
 ## [0.14.0] - 2026-12-29
 
 ### Fixed

@@ -137,7 +137,7 @@ fn read_stl_binary(bytes: &[u8]) -> Result<Mesh> {
     let mut vertices: Vec<[f64; 3]> = Vec::with_capacity(count / 2);
     let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(count);
     let push = |p: [f32; 3], dedup: &mut HashMap<[u32; 3], u32>, vertices: &mut Vec<[f64; 3]>| {
-        let key = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+        let key = [f32_key(p[0]), f32_key(p[1]), f32_key(p[2])];
         *dedup.entry(key).or_insert_with(|| {
             vertices.push([p[0] as f64, p[1] as f64, p[2] as f64]);
             (vertices.len() - 1) as u32
@@ -168,6 +168,24 @@ fn read_stl_binary(bytes: &[u8]) -> Result<Mesh> {
     })
 }
 
+/// Canonical bit key for vertex welding: `+0.0` and `-0.0` are the same
+/// point, so they must not split a vertex into duplicate boundary edges.
+fn f32_key(v: f32) -> u32 {
+    if v == 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
+fn f64_key(v: f64) -> u64 {
+    if v == 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
 fn read_stl_ascii(bytes: &[u8]) -> Result<Mesh> {
     let text = std::str::from_utf8(bytes).context("STL: ASCII STL is not valid UTF-8")?;
     let mut dedup: HashMap<[u64; 3], u32> = HashMap::new();
@@ -195,7 +213,7 @@ fn read_stl_ascii(bytes: &[u8]) -> Result<Mesh> {
                     }
                     *slot = value;
                 }
-                let key = [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()];
+                let key = [f64_key(c[0]), f64_key(c[1]), f64_key(c[2])];
                 let idx = *dedup.entry(key).or_insert_with(|| {
                     vertices.push(c);
                     (vertices.len() - 1) as u32
@@ -570,10 +588,15 @@ fn parse_3mf_xml(xml: &str) -> Result<Mesh> {
         _ => 1.0,
     };
     let mut objects: HashMap<String, roxmltree::Node<'_, '_>> = HashMap::new();
+    let mut object_order: Vec<String> = Vec::new();
     if let Some(resources) = root.children().find(|n| n.has_tag_name("resources")) {
         for obj in resources.children().filter(|n| n.has_tag_name("object")) {
             if let Some(id) = obj.attribute("id") {
-                objects.insert(id.to_string(), obj);
+                let id = id.to_string();
+                if !objects.contains_key(&id) {
+                    object_order.push(id.clone());
+                }
+                objects.insert(id, obj);
             }
         }
     }
@@ -591,13 +614,30 @@ fn parse_3mf_xml(xml: &str) -> Result<Mesh> {
         }
     }
     if out.triangles.is_empty() {
-        // No build items: fall back to the first mesh object.
-        if let Some((id, _)) = objects
-            .iter()
-            .find(|(_, n)| n.attribute("type") != Some("other"))
-        {
-            let id = id.clone();
-            collect_object(&id, None, &objects, scale, &mut out, 0)?;
+        // No build items: fall back to the first object in document order
+        // (HashMap iteration order is randomized and made this non-deterministic).
+        let mut last_err = None;
+        for id in &object_order {
+            let Some(obj) = objects.get(id) else {
+                continue;
+            };
+            if obj.attribute("type") == Some("other") {
+                continue;
+            }
+            let mut candidate = Mesh::default();
+            match collect_object(id, None, &objects, scale, &mut candidate, 0) {
+                Ok(()) if !candidate.triangles.is_empty() => {
+                    out = candidate;
+                    break;
+                }
+                Ok(()) => {}
+                Err(err) => last_err = Some(err),
+            }
+        }
+        if out.triangles.is_empty() {
+            if let Some(err) = last_err {
+                return Err(err);
+            }
         }
     }
     if out.triangles.is_empty() {
@@ -1040,6 +1080,84 @@ mod tests {
             err.to_string().contains("non-finite"),
             "overflowing transform must be rejected: {err}"
         );
+    }
+
+    #[test]
+    fn stl_welds_positive_and_negative_zero_coordinates() {
+        let stl = "solid tetra
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 0 1 0
+vertex 1 0 0
+endloop
+endfacet
+facet normal 0 -1 0
+outer loop
+vertex -0.0 0.0 0.0
+vertex 0 0 1
+vertex 1 0 0
+endloop
+endfacet
+facet normal -1 0 0
+outer loop
+vertex 0 0 0
+vertex 0 1 0
+vertex 0 0 1
+endloop
+endfacet
+facet normal 1 1 1
+outer loop
+vertex 1 0 0
+vertex 0 1 0
+vertex 0 0 1
+endloop
+endfacet
+endsolid tetra
+";
+        let mesh = read_stl(stl.as_bytes()).unwrap();
+        assert_eq!(mesh.vertices.len(), 4, "-0.0 and 0.0 must weld to one vertex");
+        assert_eq!(mesh.triangles.len(), 4);
+        let report = mesh.watertight();
+        assert!(report.closed, "signed-zero spellings must not split edges: {report:?}");
+    }
+
+    #[test]
+    fn three_mf_without_build_items_picks_first_mesh_in_document_order() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources>
+  <object id="z-first" type="model">
+   <mesh>
+    <vertices>
+     <vertex x="111" y="0" z="0" /><vertex x="112" y="0" z="0" /><vertex x="111" y="1" z="0" />
+    </vertices>
+    <triangles><triangle v1="0" v2="1" v3="2" /></triangles>
+   </mesh>
+  </object>
+  <object id="a-second" type="model">
+   <mesh>
+    <vertices>
+     <vertex x="222" y="0" z="0" /><vertex x="223" y="0" z="0" /><vertex x="222" y="1" z="0" />
+     <vertex x="224" y="1" z="1" />
+    </vertices>
+    <triangles>
+     <triangle v1="0" v2="1" v3="2" /><triangle v1="0" v2="1" v3="3" />
+    </triangles>
+   </mesh>
+  </object>
+ </resources>
+ <build />
+</model>"#;
+        let mesh = parse_3mf_xml(xml).unwrap();
+        assert_eq!(mesh.triangles.len(), 1, "document-first object must win");
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.vertices[0][0], 111.0);
+        // Repeated parses must return the same candidate every time.
+        for _ in 0..16 {
+            let again = parse_3mf_xml(xml).unwrap();
+            assert_eq!(again.vertices[0][0], 111.0);
+        }
     }
 
     #[test]
