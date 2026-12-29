@@ -303,36 +303,36 @@ fn looks_like_iges(head: &[u8]) -> bool {
 }
 
 fn looks_like_ascii_stl(head: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(&head[..head.len().min(512)]) else {
-        return false;
-    };
+    // Lossy decoding tolerates a prefix that ends in the middle of a UTF-8
+    // character in the `solid` name; strict `from_utf8` would reject a valid
+    // ASCII STL solely because byte 512 split a multibyte character.
+    let text = String::from_utf8_lossy(&head[..head.len().min(512)]);
     let trimmed = text.trim_start();
     trimmed.starts_with("solid") && (text.contains("facet") || text.contains("endsolid"))
 }
 
 fn looks_like_binary_stl(head: &[u8], file_len: u64) -> bool {
-    if head.len() < 84 || head.starts_with(b"solid") {
+    if head.len() < 84 {
         return false;
     }
     let n = u32::from_le_bytes([head[80], head[81], head[82], head[83]]) as u64;
-    // A binary STL is exactly 84 + 50*n bytes. Requiring the exact size stops
-    // arbitrary binary containers (OLE .sldprt, .prt, archives) from being
-    // mistaken for STL just because bytes 80..84 are non-zero.
+    // A binary STL is exactly 84 + 50*n bytes. Some exporters put "solid" in
+    // the 80-byte binary header, so do not reject that prefix once the exact
+    // size matches; arbitrary containers (OLE .sldprt, .prt, archives) still
+    // cannot match the exact byte count by accident.
     n > 0 && file_len == 84 + 50 * n
 }
 
 fn looks_like_obj(head: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(&head[..head.len().min(1024)]) else {
-        return false;
-    };
+    let text = String::from_utf8_lossy(&head[..head.len().min(1024)]);
     let mut has_v = false;
     let mut has_f = false;
     for line in text.lines().take(64) {
-        let line = line.trim_start();
-        if line.starts_with("v ") {
-            has_v = true;
-        } else if line.starts_with("f ") {
-            has_f = true;
+        // OBJ directives are whitespace-delimited (`v	...` / `f ...`).
+        match line.split_whitespace().next() {
+            Some("v") => has_v = true,
+            Some("f") => has_f = true,
+            _ => {}
         }
     }
     has_v && has_f
@@ -347,5 +347,42 @@ mod tests {
         for f in [FileFormat::Step, FileFormat::Sldprt, FileFormat::ThreeMf] {
             assert!(f.extensions().iter().all(|e| *e == e.to_ascii_lowercase()));
         }
+    }
+
+    #[test]
+    fn detects_binary_stl_even_when_header_starts_with_solid() {
+        let dir = std::env::temp_dir().join(format!(
+            "mechanical3d-format-solid-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.bin");
+        let mut bytes = vec![0u8; 84];
+        bytes[..20].copy_from_slice(b"solid binary header ");
+        bytes[80..84].copy_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 50]);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(detect_format(&path), FileFormat::Stl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ascii_stl_detection_tolerates_utf8_split_at_probe_boundary() {
+        let dir = std::env::temp_dir().join(format!(
+            "mechanical3d-format-utf8-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.dat");
+        let mut bytes = b"solid demo facet ".to_vec();
+        bytes.resize(511, b' ');
+        bytes.extend_from_slice("模型".as_bytes());
+        bytes.extend_from_slice(b"\nendsolid demo\n");
+        assert!(std::str::from_utf8(&bytes[..512]).is_err());
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(detect_format(&path), FileFormat::Stl);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

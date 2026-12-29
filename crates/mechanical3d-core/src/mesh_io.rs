@@ -637,6 +637,9 @@ fn collect_object(
                 Some(m) => apply(m, scaled),
                 None => scaled,
             };
+            if !q.iter().all(|x| x.is_finite()) {
+                bail!("3MF: transformed vertex has a non-finite coordinate");
+            }
             out.vertices.push(q);
         }
         if let Some(tris) = mesh.children().find(|n| n.has_tag_name("triangles")) {
@@ -948,6 +951,33 @@ mod tests {
         let err = write_3mf(&bad_index).unwrap_err().to_string();
         assert!(err.contains("out of range"), "{err}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn three_mf_rejects_non_finite_transformed_vertices() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="1e308" y="0" z="0" />
+          <vertex x="0" y="1" z="0" />
+          <vertex x="0" y="0" z="1" />
+        </vertices>
+        <triangles><triangle v1="0" v2="1" v3="2" /></triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" transform="1e308 0 0 0 1 0 0 0 1 0 0 0" />
+  </build>
+</model>"#;
+        let err = parse_3mf_xml(xml).unwrap_err();
+        assert!(
+            err.to_string().contains("non-finite"),
+            "overflowing transform must be rejected: {err}"
+        );
     }
 
     #[test]

@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-29
+
+### Fixed
+- 格式探测的 ASCII STL/OBJ 文本试读改用 UTF-8 有损解码，修复前 512/1024 字节截断落在多字节字符中间时把合法文件判为未知格式的问题；OBJ 指令识别改为按空白分词；二进制 STL 不再仅因 80 字节头以 `solid` 开头就拒绝，只要字节长度精确匹配即可识别；新增格式探测回归测试。
+- 3MF 解析在应用单位缩放与变换矩阵后校验每个输出顶点坐标均为有限数，变换乘法溢出产生 Inf/NaN 时直接报错，不再输出非法网格；新增非有限变换顶点回归测试。
+
 ## [0.9.0] - 2026-12-29
 
 ### Fixed
