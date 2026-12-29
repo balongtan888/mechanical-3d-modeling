@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-29
+
+### Changed
+- `step_census` 内部实体计数改用 HashMap，循环结束后一次性转为排序 BTreeMap。
+- OBJ 顶点解析去掉每行临时 Vec；ASCII STL/OBJ/PLY 写出使用 `write!` 与容量预估，减少中间字符串分配。
+
+### Fixed
+- `call_args` 跳过 `/* ... */` 注释，避免注释内括号/逗号破坏参数切分；补充注释与字符串逗号回归测试。
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

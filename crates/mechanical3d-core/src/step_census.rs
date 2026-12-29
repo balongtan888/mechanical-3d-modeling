@@ -6,7 +6,7 @@
 //! structural overview (solids, faces, cylinder diameters, assembly links).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Parsed fields of the STEP `HEADER` section.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -71,6 +71,9 @@ pub fn step_census(text: &str) -> StepCensus {
 
     let mut radii: BTreeMap<u64, (f64, usize)> = BTreeMap::new();
     let mut products: Vec<String> = Vec::new();
+    // HashMap for hot entity counting; converted once to the sorted BTreeMap
+    // exposed in StepCensus.
+    let mut counts: HashMap<String, usize> = HashMap::new();
 
     let bytes = data.as_bytes();
     let mut i = 0usize;
@@ -105,10 +108,10 @@ pub fn step_census(text: &str) -> StepCensus {
             if j >= bytes.len() || bytes[j] != b'(' {
                 continue;
             }
-            if let Some(count) = out.entity_counts.get_mut(name) {
+            if let Some(count) = counts.get_mut(name) {
                 *count += 1;
             } else {
-                out.entity_counts.insert(name.to_string(), 1);
+                counts.insert(name.to_string(), 1);
             }
             match name {
                 "PRODUCT" => {
@@ -141,6 +144,7 @@ pub fn step_census(text: &str) -> StepCensus {
         }
     }
 
+    out.entity_counts = counts.into_iter().collect();
     out.entities_total = out.entity_counts.values().sum();
     out.products = products;
     out.assembly_usages = *out
@@ -233,6 +237,11 @@ fn call_args(text: &str, open: usize) -> Option<Vec<&str>> {
         match bytes[i] {
             b'\'' => {
                 i = skip_string(bytes, i);
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                let rel = text[i + 2..].find("*/")?;
+                i += 2 + rel + 2;
                 continue;
             }
             b'(' => depth += 1,
@@ -386,6 +395,25 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 "#;
+
+    #[test]
+    fn census_skips_comments_and_handles_commas_in_strings() {
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1 = PRODUCT('p','name(with) comma, inside','',(#2));
+/* CYLINDRICAL_SURFACE('',#3,9.0); */
+#2 = CYLINDRICAL_SURFACE('',#3,2.0);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        let c = step_census(src);
+        assert_eq!(c.products, vec!["name(with) comma, inside"]);
+        assert_eq!(c.cylinders, 1);
+        assert_eq!(c.cylinder_radii.len(), 1);
+        assert_eq!(c.cylinder_radii[0].radius, 2.0);
+    }
 
     #[test]
     fn census_basic_counts() {
