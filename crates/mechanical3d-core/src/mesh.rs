@@ -77,7 +77,10 @@ impl BBox {
 
     pub fn diagonal(&self) -> f64 {
         let s = self.size();
-        (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt()
+        // `hypot` avoids intermediate overflow/underflow: squaring each
+        // component of a huge-but-finite box (e.g. 1e155) would overflow to
+        // infinity even though the diagonal itself is finite.
+        s[0].hypot(s[1]).hypot(s[2])
     }
 }
 
@@ -540,5 +543,17 @@ mod tests {
         assert!(b.inertia_kg_m2[0][0] > 0.0);
         assert!(b.inertia_kg_m2[1][1] > 0.0);
         assert!(b.inertia_kg_m2[2][2] > 0.0);
+    }
+
+    #[test]
+    fn bbox_diagonal_stays_finite_for_huge_finite_coordinates() {
+        let b = BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [1.0e155, 1.0e155, 1.0e155],
+        };
+        let d = b.diagonal();
+        assert!(d.is_finite(), "diagonal overflowed: {d}");
+        let expected = 1.0e155 * 3.0_f64.sqrt();
+        assert!((d / expected - 1.0).abs() < 1e-12, "got {d}, expected {expected}");
     }
 }

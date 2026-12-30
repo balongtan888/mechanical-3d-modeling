@@ -418,17 +418,45 @@ fn parse_string_list(s: &str) -> Vec<String> {
     out
 }
 
+/// True when an `SI_UNIT(prefix, .METRE.)` call outside strings/comments
+/// matches `prefix`, tolerating arbitrary whitespace around tokens
+/// (`SI_UNIT( .MILLI., .METRE. )` is valid STEP and common in exporters).
+fn has_si_metre_unit(data: &str, prefix: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(pos) = find_section_from(data, "SI_UNIT", from) {
+        let after_name = pos + "SI_UNIT".len();
+        if let Some(rel_open) = data[after_name..].find('(') {
+            let open = after_name + rel_open;
+            if data[after_name..open]
+                .chars()
+                .all(|c| c.is_ascii_whitespace())
+            {
+                if let Some(args) = call_args(data, open) {
+                    if args.len() == 2
+                        && args[0].trim().eq_ignore_ascii_case(prefix)
+                        && args[1].trim().eq_ignore_ascii_case(".METRE.")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        from = after_name;
+    }
+    false
+}
+
 fn detect_length_unit(data: &str) -> Option<String> {
-    if contains_outside_literals(data, "SI_UNIT(.MILLI.,.METRE.)") {
+    if has_si_metre_unit(data, ".MILLI.") {
         return Some("mm".into());
     }
-    if contains_outside_literals(data, "SI_UNIT($,.METRE.)") {
+    if has_si_metre_unit(data, "$") {
         return Some("m".into());
     }
-    if contains_outside_literals(data, "SI_UNIT(.CENTI.,.METRE.)") {
+    if has_si_metre_unit(data, ".CENTI.") {
         return Some("cm".into());
     }
-    if contains_outside_literals(data, "SI_UNIT(.MICRO.,.METRE.)") {
+    if has_si_metre_unit(data, ".MICRO.") {
         return Some("um".into());
     }
     if contains_outside_literals(data, "CONVERSION_BASED_UNIT") {
@@ -546,6 +574,43 @@ ENDSEC;
 END-ISO-10303-21;
 "#;
         assert_eq!(step_census(src).length_unit.as_deref(), Some("mm"));
+    }
+
+    #[test]
+    fn census_detects_si_units_with_extra_whitespace() {
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1 = SI_UNIT( .MILLI., .METRE. );
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        assert_eq!(step_census(src).length_unit.as_deref(), Some("mm"));
+
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1 = SI_UNIT(
+  $,
+  .METRE.
+);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        assert_eq!(step_census(src).length_unit.as_deref(), Some("m"));
+
+        // Still ignored inside comments/strings.
+        let src = r#"ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1 = PRODUCT('x','SI_UNIT( .MILLI., .METRE. )','',(#2));
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        assert_eq!(step_census(src).length_unit, None);
     }
 
     #[test]

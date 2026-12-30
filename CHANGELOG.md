@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-30
+
+### Fixed
+- `BBox::diagonal` 改用 `hypot` 链式计算，修复大坐标（如 1e155）因分量平方溢出导致对角线为无穷大的问题；新增边界回归测试。
+- STEP 长度单位识别改为解析字面量之外的 `SI_UNIT(prefix, .METRE.)` 调用参数，容忍前缀与单位周围任意空白，修复 `SI_UNIT( .MILLI., .METRE. )` 等多空格导出格式无法识别长度单位的问题；新增回归测试。
+
 ## [0.15.0] - 2026-12-30
 
 ### Fixed
