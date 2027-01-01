@@ -365,11 +365,16 @@ pub fn read_obj(bytes: &[u8]) -> Result<Mesh> {
                     }
                     face.push(idx as u32);
                 }
-                if face.len() >= 3 {
-                    // fan triangulation of convex polygons
-                    for k in 1..face.len() - 1 {
-                        triangles.push([face[0], face[k], face[k + 1]]);
-                    }
+                if face.len() < 3 {
+                    bail!(
+                        "OBJ line {}: face needs at least 3 vertices, got {}",
+                        ln + 1,
+                        face.len()
+                    );
+                }
+                // fan triangulation of convex polygons
+                for k in 1..face.len() - 1 {
+                    triangles.push([face[0], face[k], face[k + 1]]);
                 }
             }
             Some("o") | Some("g") if name.is_empty() => {
@@ -417,8 +422,13 @@ pub fn write_obj(mesh: &Mesh) -> Vec<u8> {
 pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
     let text = std::str::from_utf8(bytes).context("PLY: file is not valid UTF-8")?;
     let mut lines = text.lines();
+    let magic = lines.next().map(str::trim).unwrap_or("");
+    if magic != "ply" {
+        bail!("PLY: missing `ply` magic header (got {magic:?})");
+    }
     let mut vertex_count = 0usize;
     let mut face_count = 0usize;
+    let mut saw_format = false;
     let mut saw_end = false;
     for line in &mut lines {
         let t = line.trim();
@@ -429,6 +439,7 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
         let mut it = t.split_whitespace();
         match it.next() {
             Some("format") => {
+                saw_format = true;
                 if it.next() != Some("ascii") {
                     bail!("PLY: only ASCII PLY is supported by mechanical3d-core (use `convert` for binary PLY)");
                 }
@@ -449,6 +460,9 @@ pub fn read_ply(bytes: &[u8]) -> Result<Mesh> {
             }
             _ => {}
         }
+    }
+    if !saw_format {
+        bail!("PLY: missing format declaration");
     }
     if !saw_end {
         bail!("PLY: missing end_header");
@@ -955,6 +969,25 @@ mod tests {
         beyond.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n3 0 1 3\n");
         let err = read_ply(&beyond).unwrap_err().to_string();
         assert!(err.contains("out of range"), "{err}");
+    }
+
+    #[test]
+    fn ply_rejects_missing_magic_or_format_header() {
+        let err = read_ply(b"not-ply\nformat ascii 1.0\nend_header\n").unwrap_err();
+        assert!(err.to_string().contains("magic"), "{err}");
+        let err = read_ply(b"ply\nend_header\n").unwrap_err();
+        assert!(err.to_string().contains("format"), "{err}");
+        // A valid minimal PLY still parses.
+        let ok = read_ply(b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n").unwrap();
+        assert_eq!(ok.triangles.len(), 1);
+    }
+
+    #[test]
+    fn obj_rejects_face_with_fewer_than_three_vertices() {
+        let err = read_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nf 1 2\n").unwrap_err();
+        assert!(err.to_string().contains("at least 3"), "{err}");
+        let ok = read_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 3 4\n").unwrap();
+        assert_eq!(ok.triangles.len(), 2);
     }
 
     #[test]

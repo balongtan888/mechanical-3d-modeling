@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2027-01-01
+
+### Fixed
+- OBJ 解析遇到顶点数少于 3 的面立即报错，不再静默丢弃畸形面并输出缺面网格；新增回归测试。
+- PLY 解析要求首行 `ply` 魔数与 `format` 声明，修复非 PLY 文本或缺少格式头的畸形文件被当作空网格成功返回的问题；新增回归测试。
+
 ## [0.16.0] - 2026-12-30
 
 ### Fixed
