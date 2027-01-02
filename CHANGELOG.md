@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2027-01-02
+
+### Added
+- 新增 `Mesh::summary()` 与 `MeshSummary`：一次返回顶点/三角面/越界三角面计数、包围盒与尺寸、表面积、体积、水密性及边界/非流形边数；存在越界三角面时水密性为 false 且计入 `invalid_triangles`；新增单元测试。
+- 新增 `Mesh::try_append(&Mesh)` 可失败合并：合并前校验源网格三角面索引与 u32 顶点总量上限，校验失败不修改原网格，成功后统一偏移索引并合并；新增单元测试。
+
 ## [0.17.0] - 2027-01-01
 
 ### Fixed

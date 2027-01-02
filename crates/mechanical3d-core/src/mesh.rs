@@ -120,6 +120,22 @@ pub struct MassProperties {
     pub inertia_kg_m2: [[f64; 3]; 3],
 }
 
+/// Compact inspection summary for AI/CLI callers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshSummary {
+    pub vertices: usize,
+    pub triangles: usize,
+    pub invalid_triangles: usize,
+    pub bounds_min: Option<[f64; 3]>,
+    pub bounds_max: Option<[f64; 3]>,
+    pub size_mm: Option<[f64; 3]>,
+    pub surface_area_mm2: f64,
+    pub volume_mm3: f64,
+    pub watertight: bool,
+    pub boundary_edges: usize,
+    pub non_manifold_edges: usize,
+}
+
 /// Result of a simple edge-manifold check.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct WatertightReport {
@@ -335,6 +351,57 @@ impl Mesh {
                 .iter()
                 .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
         );
+    }
+
+    /// Fallible append: validates the source mesh and the combined vertex count
+    /// before mutating `self`, so existing geometry is never left corrupted.
+    pub fn try_append(&mut self, other: &Mesh) -> Result<(), String> {
+        if other
+            .triangles
+            .iter()
+            .any(|t| t.iter().any(|&i| i as usize >= other.vertices.len()))
+        {
+            return Err("source mesh has a triangle index out of range".to_string());
+        }
+        let total = self
+            .vertices
+            .len()
+            .checked_add(other.vertices.len())
+            .ok_or_else(|| "vertex count overflow".to_string())?;
+        if total > u32::MAX as usize {
+            return Err("combined vertex count exceeds u32 index space".to_string());
+        }
+        let base = u32::try_from(self.vertices.len())
+            .map_err(|_| "vertex count exceeds u32 index space".to_string())?;
+        let shifted: Vec<[u32; 3]> = other
+            .triangles
+            .iter()
+            .map(|t| [t[0] + base, t[1] + base, t[2] + base])
+            .collect();
+        self.vertices.extend_from_slice(&other.vertices);
+        self.triangles.extend(shifted);
+        Ok(())
+    }
+
+    /// Return a compact summary of counts, bounds, mass and topology.
+    pub fn summary(&self) -> MeshSummary {
+        let bounds = self.bounds();
+        let report = self.watertight();
+        let invalid_triangles = self.triangles.iter().filter(|t| self.tri(t).is_none()).count();
+        let closed = report.closed && invalid_triangles == 0;
+        MeshSummary {
+            vertices: self.vertices.len(),
+            triangles: self.triangles.len(),
+            invalid_triangles,
+            bounds_min: bounds.map(|b| b.min),
+            bounds_max: bounds.map(|b| b.max),
+            size_mm: bounds.map(|b| b.size()),
+            surface_area_mm2: self.surface_area(),
+            volume_mm3: self.volume(),
+            watertight: closed,
+            boundary_edges: report.boundary_edges,
+            non_manifold_edges: report.non_manifold_edges,
+        }
     }
 
     /// Returns a copy with vertices transformed by `f`.
@@ -555,5 +622,45 @@ mod tests {
         assert!(d.is_finite(), "diagonal overflowed: {d}");
         let expected = 1.0e155 * 3.0_f64.sqrt();
         assert!((d / expected - 1.0).abs() < 1e-12, "got {d}, expected {expected}");
+    }
+
+    #[test]
+    fn summary_reports_geometry_and_topology() {
+        let cube = cube_mesh(10.0);
+        let summary = cube.summary();
+        assert_eq!(summary.vertices, 8);
+        assert_eq!(summary.triangles, 12);
+        assert_eq!(summary.invalid_triangles, 0);
+        assert_eq!(summary.bounds_min, Some([0.0, 0.0, 0.0]));
+        assert_eq!(summary.bounds_max, Some([10.0, 10.0, 10.0]));
+        assert_eq!(summary.size_mm, Some([10.0, 10.0, 10.0]));
+        assert!((summary.surface_area_mm2 - 600.0).abs() < 1e-6);
+        assert!((summary.volume_mm3 - 1000.0).abs() < 1e-6);
+        assert!(summary.watertight);
+        assert_eq!(summary.boundary_edges, 0);
+
+        let mut broken = cube.clone();
+        broken.triangles.push([0, 1, 99]);
+        let broken_summary = broken.summary();
+        assert_eq!(broken_summary.invalid_triangles, 1);
+        assert!(!broken_summary.watertight);
+    }
+
+    #[test]
+    fn try_append_offsets_indices_and_rejects_invalid_source_atomically() {
+        let mut combined = cube_mesh(10.0);
+        combined.try_append(&cube_mesh(10.0)).unwrap();
+        assert_eq!(combined.vertices.len(), 16);
+        assert_eq!(combined.triangles.len(), 24);
+        assert!((combined.volume() - 2000.0).abs() < 1e-6);
+        assert!(combined.watertight().closed);
+
+        let mut invalid = Mesh::new();
+        invalid.triangles.push([0, 1, 2]);
+        let before_vertices = combined.vertices.len();
+        let before_triangles = combined.triangles.len();
+        assert!(combined.try_append(&invalid).is_err());
+        assert_eq!(combined.vertices.len(), before_vertices);
+        assert_eq!(combined.triangles.len(), before_triangles);
     }
 }
